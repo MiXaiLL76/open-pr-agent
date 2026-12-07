@@ -506,7 +506,7 @@ fn rerun_updates_owned_summary_and_passes_previous_findings_to_engine() {
         }
         if method == "GET" && path.contains("/pulls/123/comments?") {
             return (200, serde_json::json!([
-                {"id":201,"user":{"login":"review-bot"},"path":"src/calculator.py","line":12,"body":"**Division without zero check**\nPrevious inline sentinel"}
+                {"id":201,"user":{"login":"review-bot"},"path":"src/calculator.py","line":2,"body":"**Division without zero check**\nPrevious inline sentinel"}
             ]).to_string());
         }
         github_respond(method, path, body)

@@ -91,7 +91,8 @@ The next run lists them for the reviewer, which rechecks every one: a finding
 that still applies comes back with `previous_id`, one that no longer applies
 goes to `resolved_findings` with a reason. A finding the reviewer does not
 mention stays open; it closes only on an explicit verdict or when its file
-leaves the pull request. After a push the diff covers only the new commits,
+leaves the pull request. A finding the reviewer both restates and lists as
+resolved stays open. After a push the diff covers only the new commits,
 but the files of open findings are in the worktree too.
 
 A summary without stored findings is passed as text, with recent GitHub inline
