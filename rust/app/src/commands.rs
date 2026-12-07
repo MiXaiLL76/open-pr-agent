@@ -127,7 +127,13 @@ pub async fn run_review(
     incremental_findings: &[String],
 ) -> Result<PrReview, String> {
     let prompt = review_prompt(pr, incremental_findings);
-    let session = handler.session_for_head("review", &pr.repo_full_name, pr.number, &pr.head_sha);
+    let session = handler.session_for_head(
+        "review",
+        &pr.url,
+        &pr.repo_full_name,
+        pr.number,
+        &pr.head_sha,
+    );
     let reply = handler
         .chat_completion(&prompt, &session, &pr.file_map)
         .map_err(|e| e.to_string())?;
@@ -140,7 +146,13 @@ pub async fn run_describe(
     pr: &PullRequest,
 ) -> Result<PrDescription, String> {
     let prompt = describe_prompt(pr);
-    let session = handler.session_for_head("describe", &pr.repo_full_name, pr.number, &pr.head_sha);
+    let session = handler.session_for_head(
+        "describe",
+        &pr.url,
+        &pr.repo_full_name,
+        pr.number,
+        &pr.head_sha,
+    );
     let reply = handler
         .chat_completion(&prompt, &session, &pr.file_map)
         .map_err(|e| e.to_string())?;
@@ -154,7 +166,7 @@ pub async fn run_ask(
     pr: &PullRequest,
     question: &str,
 ) -> Result<String, String> {
-    let session = handler.session_for_ask(&pr.repo_full_name, pr.number);
+    let session = handler.session_for_ask(&pr.url, &pr.repo_full_name, pr.number);
     let prompt = format!(
         "PR title: {}\n\nAnswer the following question about this pull request. Read the working tree \
 with your tools as needed. Answer in Markdown.\n\nQuestion: {}",

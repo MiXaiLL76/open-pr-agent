@@ -145,26 +145,29 @@ impl OpenCodeHandler {
         }
     }
 
-    /// Stable session id for `/ask`: `ses_pr-<owner>_2F<repo>-<n>`, so the
-    /// dialogue history lives in the opencode session across runs. opencode
-    /// validates ids start with `ses_`.
-    pub fn session_for_ask(&self, repo_full_name: &str, pr_number: u64) -> String {
+    /// Stable session id for `/ask`: `ses_pr-<host>_2F<owner>_2F<repo>-<n>`,
+    /// so the dialogue history lives in the opencode session across runs.
+    /// opencode validates ids start with `ses_`. `host_url` is any URL on the
+    /// host the pull request lives on.
+    pub fn session_for_ask(&self, host_url: &str, repo_full_name: &str, pr_number: u64) -> String {
         format!(
             "ses_{}-{}-{}",
             self.settings.ask_session_prefix,
-            session_slug(repo_full_name),
+            session_repository(host_url, repo_full_name),
             pr_number
         )
     }
 
     /// Session id for one review/describe run, scoped to the command, the
-    /// repository, the pull request and the head SHA. A head SHA alone is
-    /// shared by every pull request opened from the same branch and by review
-    /// and describe on the same push; a shared session carries one pull
-    /// request's context into another's answer.
+    /// host, the repository, the pull request and the head SHA. A head SHA
+    /// alone is shared by every pull request opened from the same branch and
+    /// by review and describe on the same push, and a repository path and
+    /// number repeat across hosts (a mirror has them all); a shared session
+    /// carries one pull request's context into another's answer.
     pub fn session_for_head(
         &self,
         command: &str,
+        host_url: &str,
         repo_full_name: &str,
         pr_number: u64,
         head_sha: &str,
@@ -173,7 +176,7 @@ impl OpenCodeHandler {
             "ses_{}_{}-{}-{}-{}",
             self.settings.ask_session_prefix,
             session_slug(command),
-            session_slug(repo_full_name),
+            session_repository(host_url, repo_full_name),
             pr_number,
             session_slug(head_sha)
         )
@@ -548,6 +551,22 @@ impl OpenCodeHandler {
             Some(output) => parse_agent_events(&output.stdout, review_destination.is_none()),
         }
     }
+}
+
+/// The session id component that names one repository on one host:
+/// `<host>/<owner>/<repo>`, escaped. The host is the authority of `host_url`
+/// in lower case, with its port, so two hosts that serve the same repository
+/// path never share a session.
+fn session_repository(host_url: &str, repo_full_name: &str) -> String {
+    let address = host_url
+        .split_once("://")
+        .map_or(host_url, |(_, address)| address);
+    let host = address
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    session_slug(&format!("{host}/{repo_full_name}"))
 }
 
 /// Spell a session id component with letters, digits and `-`, escaping every
@@ -1584,37 +1603,48 @@ esac
     #[test]
     fn ask_session_is_stable() {
         let handler = OpenCodeHandler::default();
+        let gh = "https://github.com";
+        let review = |host: &str, repo: &str, number: u64| {
+            handler.session_for_head("review", host, repo, number, "abc123")
+        };
         // opencode validates that session ids start with `ses_`.
         assert_eq!(
-            handler.session_for_ask("owner/repo", 54),
-            "ses_pr-owner_2Frepo-54"
+            handler.session_for_ask(gh, "owner/repo", 54),
+            "ses_pr-github_2Ecom_2Fowner_2Frepo-54"
         );
         assert_eq!(
-            handler.session_for_head("review", "owner/repo", 54, "abc123"),
-            "ses_pr_review-owner_2Frepo-54-abc123"
+            review(gh, "owner/repo", 54),
+            "ses_pr_review-github_2Ecom_2Fowner_2Frepo-54-abc123"
         );
         // Repositories whose names differ only in where the separator sits
         // never share a session.
+        assert_ne!(review(gh, "a-b/c", 54), review(gh, "a/b-c", 54));
+        assert_ne!(review(gh, "a_2Fb/c", 54), review(gh, "a/b/c", 54));
         assert_ne!(
-            handler.session_for_head("review", "a-b/c", 54, "abc123"),
-            handler.session_for_head("review", "a/b-c", 54, "abc123")
+            handler.session_for_ask(gh, "a-b/c", 54),
+            handler.session_for_ask(gh, "a/b-c", 54)
+        );
+        // The same repository path, number and head on two hosts is two
+        // pull requests; one host is one host however its URL is spelled.
+        let gl = "https://gitlab.com";
+        assert_ne!(review(gh, "owner/repo", 54), review(gl, "owner/repo", 54));
+        assert_ne!(
+            handler.session_for_ask(gh, "owner/repo", 54),
+            handler.session_for_ask(gl, "owner/repo", 54)
         );
         assert_ne!(
-            handler.session_for_head("review", "a_2Fb/c", 54, "abc123"),
-            handler.session_for_head("review", "a/b/c", 54, "abc123")
+            review("http://git.local:8080", "owner/repo", 54),
+            review("http://git.local:9090", "owner/repo", 54)
         );
-        assert_ne!(
-            handler.session_for_ask("a-b/c", 54),
-            handler.session_for_ask("a/b-c", 54)
+        assert_eq!(
+            review(gh, "owner/repo", 54),
+            review("https://GitHub.com/owner/repo/pull/54", "owner/repo", 54)
         );
         // Two pull requests on one head, or two commands, never share a session.
+        assert_ne!(review(gh, "owner/repo", 54), review(gh, "owner/repo", 55));
         assert_ne!(
-            handler.session_for_head("review", "owner/repo", 54, "abc123"),
-            handler.session_for_head("review", "owner/repo", 55, "abc123")
-        );
-        assert_ne!(
-            handler.session_for_head("review", "owner/repo", 54, "abc123"),
-            handler.session_for_head("describe", "owner/repo", 54, "abc123")
+            review(gh, "owner/repo", 54),
+            handler.session_for_head("describe", gh, "owner/repo", 54, "abc123")
         );
     }
 

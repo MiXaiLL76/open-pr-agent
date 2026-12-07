@@ -894,6 +894,58 @@ struct PreviousInline {
     resolved: bool,
 }
 
+/// Give stored findings that have no comment id the id of their comment,
+/// when the comments leave no doubt which one that is.
+///
+/// Such a finding comes from a state written before ids were stored, or from
+/// a review whose new comment ids GitHub did not report. All that names its
+/// comment is the title it was posted under, and a title can repeat within a
+/// file. A finding is bound to the one comment with its title on its own
+/// line, or else to the one comment with its title that is left. When several
+/// comments fit, or several findings fit one comment, the finding stays
+/// unbound: its thread is left alone, which costs less than closing the
+/// thread of another finding.
+fn bind_comments(inline: &[PreviousInline], findings: &mut [Yaml]) {
+    let stored = |finding: &Yaml| finding.get(FINDING_INLINE_COMMENT).and_then(Yaml::as_i64);
+    let mut taken: HashSet<i64> = findings.iter().filter_map(stored).collect();
+    for on_line in [true, false] {
+        let picks: Vec<Option<i64>> = findings
+            .iter()
+            .map(|finding| {
+                if stored(finding).is_some() {
+                    return None;
+                }
+                // A finding that was never published inline has no comment,
+                // whatever other findings are called.
+                let title = match finding.get(FINDING_INLINE_TITLE).and_then(Yaml::as_str) {
+                    Some(title) => title,
+                    None if published_inline(finding) => finding["issue_header"].as_str()?,
+                    None => return None,
+                }
+                .trim();
+                let path = finding["relevant_file"].as_str()?;
+                let end = finding["end_line"].as_i64();
+                let mut fitting = inline.iter().filter(|comment| {
+                    comment.path == path
+                        && comment.title.trim() == title
+                        && !taken.contains(&comment.id)
+                        && (!on_line || (comment.line.is_some() && comment.line == end))
+                });
+                let only = fitting.next()?;
+                fitting.next().is_none().then_some(only.id)
+            })
+            .collect();
+        for (finding, pick) in findings.iter_mut().zip(&picks) {
+            if let Some(id) = *pick
+                && picks.iter().filter(|other| **other == Some(id)).count() == 1
+            {
+                set_finding_field(finding, FINDING_INLINE_COMMENT, Yaml::Number(id.into()));
+                taken.insert(id);
+            }
+        }
+    }
+}
+
 /// Whose comments are whose on one host.
 struct Voices<'a> {
     /// The login the reviewer posts as.
@@ -983,7 +1035,7 @@ impl ReviewHistory {
         remarks.drain(..surplus);
 
         let mut summary = latest.map(|(id, body, _)| (id, body));
-        let state = summary
+        let mut state = summary
             .as_ref()
             .and_then(|(_, body)| ReviewState::from_summary(body));
         if state.is_some()
@@ -992,7 +1044,7 @@ impl ReviewHistory {
         {
             body.truncate(visible.trim_end().len());
         }
-        let inline = inline
+        let inline: Vec<PreviousInline> = inline
             .iter()
             .filter(|comment| owned(comment) && comment["in_reply_to_id"].is_null())
             .filter_map(|comment| {
@@ -1028,6 +1080,9 @@ impl ReviewHistory {
                 })
             })
             .collect();
+        if let Some(state) = &mut state {
+            bind_comments(&inline, &mut state.findings);
+        }
         Self {
             summary,
             state,
@@ -1053,48 +1108,13 @@ impl ReviewHistory {
         }
     }
 
-    /// The inline comment the reviewer posted for a finding.
+    /// The inline comment the reviewer posted for a finding. Only the stored
+    /// id names it. A title does not: two findings with one headline in a
+    /// file would land on one comment, and resolving that thread would close
+    /// both. A finding without an id has no thread to read or to close.
     fn thread_for(&self, finding: &Yaml) -> Option<&PreviousInline> {
-        // The stored id names one comment. A title does not: two findings
-        // with one headline in a file would both land on the newest comment,
-        // and resolving that thread would close both.
-        if let Some(id) = finding.get(FINDING_INLINE_COMMENT).and_then(Yaml::as_i64) {
-            return self.inline.iter().find(|comment| comment.id == id);
-        }
-        // A state written before ids were stored names the comment by its
-        // title. A finding that was never published inline has no comment,
-        // whatever other findings are called.
-        let title = match finding.get(FINDING_INLINE_TITLE).and_then(Yaml::as_str) {
-            Some(title) => title,
-            None if published_inline(finding) => finding["issue_header"].as_str()?,
-            None => return None,
-        }
-        .trim();
-        let path = finding["relevant_file"].as_str()?;
-        let end = finding["end_line"].as_i64();
-        let titled = || {
-            self.inline
-                .iter()
-                .rev()
-                .filter(|comment| comment.path == path && comment.title.trim() == title)
-        };
-        // Among comments with one title, the one on the finding's line is
-        // its own; the newest is the best guess left.
-        titled()
-            .find(|comment| comment.line.is_some() && comment.line == end)
-            .or_else(|| titled().next())
-    }
-
-    /// Record the comment id on stored findings that still name their comment
-    /// by title, so the link no longer depends on the title being unique.
-    fn bind_comments(&self, findings: &mut [Yaml]) {
-        for finding in findings {
-            if finding.get(FINDING_INLINE_COMMENT).is_none()
-                && let Some(id) = self.thread_for(finding).map(|comment| comment.id)
-            {
-                set_finding_field(finding, FINDING_INLINE_COMMENT, Yaml::Number(id.into()));
-            }
-        }
+        let id = finding.get(FINDING_INLINE_COMMENT).and_then(Yaml::as_i64)?;
+        self.inline.iter().find(|comment| comment.id == id)
     }
 
     /// Previous findings whose thread a person resolved: `(id, reason)`.
@@ -1479,6 +1499,15 @@ impl HostClient<'_> {
         match self {
             HostClient::GitHub(c) => c.get_file_contents(repo, path, git_ref).ok(),
             HostClient::GitLab(c) => c.get_raw_file(repo, path, git_ref).ok(),
+        }
+    }
+
+    /// The URL of the host this client talks to; it names the host in
+    /// session ids.
+    fn base_url(&self) -> &str {
+        match self {
+            HostClient::GitHub(c) => &c.base_url,
+            HostClient::GitLab(c) => &c.base_url,
         }
     }
 
@@ -1912,7 +1941,13 @@ fn review_hosted(
         Ok(path) => path,
         Err(error) => return fail(&format!("Failed to prepare the pull request diff: {error}")),
     };
-    let mut session = handler.session_for_head("review", repo_full, ctx.number, &ctx.head_sha);
+    let mut session = handler.session_for_head(
+        "review",
+        client.base_url(),
+        repo_full,
+        ctx.number,
+        &ctx.head_sha,
+    );
     // A published head is reviewed again either on request or for an
     // artifact; only the request is a second look.
     let rechecking = same_head && recheck;
@@ -2002,9 +2037,6 @@ fn review_hosted(
     // review comment; published findings leave the summary and stay marked
     // in the state, so a later review does not bring them back into it.
     let mut state_findings = findings(&complete_review).to_vec();
-    // Before anything new is posted, the comments on the host are the ones
-    // the stored findings were published as.
-    history.bind_comments(&mut state_findings);
     // Thread closures the previous run could not finish come first.
     let mut closures: Vec<PendingClosure> =
         previous.map_or_else(Vec::new, |previous| previous.pending_closures.clone());
@@ -2083,7 +2115,8 @@ fn review_hosted(
                     set_finding_field(finding, FINDING_INLINE_COMMENT, Yaml::Number(id.into()));
                 }
                 // The id of the comment this finding had before now names a
-                // superseded thread; the title finds the new comment.
+                // superseded thread; the next review binds the new comment
+                // by its title and line.
                 None => {
                     if let Yaml::Mapping(fields) = finding {
                         fields.remove(FINDING_INLINE_COMMENT);
@@ -2209,7 +2242,13 @@ fn describe_hosted(
             ));
         }
     };
-    let session = handler.session_for_head("describe", repo_full, ctx.number, &ctx.head_sha);
+    let session = handler.session_for_head(
+        "describe",
+        client.base_url(),
+        repo_full,
+        ctx.number,
+        &ctx.head_sha,
+    );
     let completion =
         match handler.chat_completion(&describe_task_prompt(&ctx, &diff_path), &session, &file_map)
         {
@@ -2296,7 +2335,7 @@ fn ask_hosted(
     {
         return fail(&format!("Failed to answer question: {e}"));
     }
-    let session = handler.session_for_ask(repo_full, ctx.number);
+    let session = handler.session_for_ask(client.base_url(), repo_full, ctx.number);
     let prompt = format!(
         "PR title: {}\n\nAnswer the following question about this pull request. Read the working tree \
 with your tools as needed. Answer in Markdown.\n\nQuestion: {question}",
@@ -3814,8 +3853,11 @@ mod tests {
             inline: vec![inline_comment_at(10, "Leak", Some(4))],
             ..ReviewHistory::default()
         };
+        // The stored title, not the new wording, finds the comment.
+        let mut stored = [reworded.clone()];
+        bind_comments(&history.inline, &mut stored);
         assert_eq!(
-            history.thread_for(reworded).map(|comment| comment.id),
+            history.thread_for(&stored[0]).map(|comment| comment.id),
             Some(10)
         );
 
@@ -3887,20 +3929,65 @@ mod tests {
             finding("{relevant_file: a.rs, issue_header: Leak, start_line: 70, end_line: 70}");
         assert_eq!(thread(&history, &new), None);
         assert_eq!(thread(&history, &stored(4, 99)), None);
+    }
 
-        // A state written before ids were stored is bound by title, to the
-        // comment on the finding's own line.
-        let mut legacy = vec![
-            finding(
-                "{relevant_file: a.rs, issue_header: Leak, start_line: 4, end_line: 4, published_inline: true}",
-            ),
-            finding(
-                "{relevant_file: a.rs, issue_header: Leak, start_line: 40, end_line: 40, published_inline: true}",
-            ),
-            new,
+    /// Findings titled `Leak` in `a.rs`, stored without a comment id, on the
+    /// given lines; returns the comment each is bound to.
+    fn bind_untracked(inline: &[PreviousInline], lines: &[i64]) -> Vec<Option<i64>> {
+        let mut findings: Vec<Yaml> = lines
+            .iter()
+            .map(|line| {
+                finding(&format!(
+                    "{{relevant_file: a.rs, issue_header: Leak, start_line: {line}, end_line: {line}, published_inline: true}}"
+                ))
+            })
+            .collect();
+        bind_comments(inline, &mut findings);
+        findings
+            .iter()
+            .map(|finding| finding[FINDING_INLINE_COMMENT].as_i64())
+            .collect()
+    }
+
+    #[test]
+    fn a_finding_without_a_comment_id_is_bound_only_without_doubt() {
+        let on_lines = [
+            inline_comment_at(10, "Leak", Some(4)),
+            inline_comment_at(11, "Leak", Some(40)),
         ];
-        history.bind_comments(&mut legacy);
-        let bound: Vec<_> = legacy
+        // Each finding has one comment on its own line.
+        assert_eq!(bind_untracked(&on_lines, &[4, 40]), [Some(10), Some(11)]);
+        // An outdated comment is the one left once the other is taken.
+        let one_outdated = [
+            inline_comment_at(10, "Leak", Some(4)),
+            inline_comment_at(11, "Leak", None),
+        ];
+        assert_eq!(
+            bind_untracked(&one_outdated, &[4, 40]),
+            [Some(10), Some(11)]
+        );
+        // Two outdated comments fit both findings: neither is guessed.
+        let outdated = [
+            inline_comment_at(10, "Leak", None),
+            inline_comment_at(11, "Leak", None),
+        ];
+        assert_eq!(bind_untracked(&outdated, &[4, 40]), [None, None]);
+        // One comment cannot belong to two findings.
+        assert_eq!(bind_untracked(&outdated[..1], &[4, 40]), [None, None]);
+        assert_eq!(bind_untracked(&on_lines[..1], &[4, 4]), [None, None]);
+        // A finding that already has its comment keeps it out of reach.
+        let mut mixed = vec![
+            finding(
+                "{relevant_file: a.rs, issue_header: Leak, start_line: 4, end_line: 4, published_inline_comment: 10}",
+            ),
+            finding(
+                "{relevant_file: a.rs, issue_header: Leak, start_line: 9, end_line: 9, published_inline: true}",
+            ),
+            // Never published inline: no comment, whatever the title.
+            finding("{relevant_file: a.rs, issue_header: Leak, start_line: 70, end_line: 70}"),
+        ];
+        bind_comments(&outdated, &mut mixed);
+        let bound: Vec<_> = mixed
             .iter()
             .map(|finding| finding[FINDING_INLINE_COMMENT].as_i64())
             .collect();
@@ -4081,7 +4168,9 @@ mod tests {
             .collect();
         assert_eq!(replies, ["closed in the drop impl"]);
 
-        let state = previous_state();
+        // Loading a state from the summary binds it the same way.
+        let mut state = previous_state();
+        bind_comments(&history.inline, &mut state.findings);
         let listing = previous_findings_listing(&state, &history).unwrap();
         assert!(listing.contains("closed in the drop impl"));
         assert!(!listing.contains("not a bug"));
