@@ -7,11 +7,12 @@ def average_price(items):
     total = 0
     for item in items:
         total += item["price"]
-    return total / len(items)
+    return total / len(items) if items else 0.0
 
 
 def last_items(items, count):
-    return items[len(items) - count - 1 :]
+    start = len(items) - count - 1
+    return items[start:]
 
 
 def load_inventory(path):
