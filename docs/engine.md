@@ -96,10 +96,14 @@ resolved stays open. After a push the diff covers only the new commits,
 but the files of open findings are in the worktree too.
 
 A summary without stored findings is passed as text, with recent GitHub inline
-findings. On success the agent updates the same summary. GitHub skips posting
-an inline finding when an active bot comment already has the same file and
-headline, and a finding published inline stays out of the summary on later
-runs.
+findings. On success the agent updates the same summary.
+
+GitHub skips posting an inline finding when a bot comment with the same file
+and headline still sits on the same line of the current diff. A comment that
+is outdated or sits on another line does not count: the finding gets a new
+comment and the old thread is closed as superseded. Only findings the reviewer
+reported in the current run are posted inline, and a finding published inline
+stays out of the summary on later runs.
 
 An inline finding is posted only where GitHub accepts a comment: both of its
 lines inside one hunk of the file's diff. A finding elsewhere stays in the
