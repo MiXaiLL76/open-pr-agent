@@ -302,6 +302,84 @@ impl GithubClient {
     }
 }
 
+/// One review thread of a pull request, keyed by its first comment.
+pub struct ReviewThread {
+    /// The GraphQL node id, the handle for resolving the thread.
+    pub id: String,
+    /// The REST id of the comment that opened the thread.
+    pub root_comment: i64,
+    /// Who resolved the thread, when it is resolved.
+    pub resolved_by: Option<String>,
+}
+
+impl GithubClient {
+    fn graphql(&self, query: &str, variables: Value) -> Result<Value, String> {
+        // The client returns the `data` member and turns `errors` into an error.
+        let payload = serde_json::json!({ "query": query, "variables": variables });
+        self.query(self.api.graphql(&payload))
+    }
+
+    /// The review threads of a pull request. REST exposes neither a thread's
+    /// resolution nor its id, so this is the one GraphQL read. A pull request
+    /// with more than 100 threads reports the first 100.
+    pub fn review_threads(&self, repo: &str, number: u64) -> Result<Vec<ReviewThread>, String> {
+        let (owner, name) = split_repo(repo)?;
+        let reply = self.graphql(
+            "query($owner: String!, $name: String!, $number: Int!) { \
+             repository(owner: $owner, name: $name) { pullRequest(number: $number) { \
+             reviewThreads(first: 100) { nodes { id isResolved resolvedBy { login } \
+             comments(first: 1) { nodes { databaseId } } } } } } }",
+            serde_json::json!({ "owner": owner, "name": name, "number": number }),
+        )?;
+        let threads = reply
+            .pointer("/repository/pullRequest/reviewThreads/nodes")
+            .and_then(Value::as_array)
+            .ok_or("GitHubError: the review thread listing is missing")?;
+        Ok(threads
+            .iter()
+            .filter_map(|thread| {
+                let resolved = thread["isResolved"].as_bool() == Some(true);
+                Some(ReviewThread {
+                    id: thread["id"].as_str()?.to_owned(),
+                    root_comment: thread.pointer("/comments/nodes/0/databaseId")?.as_i64()?,
+                    resolved_by: resolved.then(|| {
+                        thread
+                            .pointer("/resolvedBy/login")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned()
+                    }),
+                })
+            })
+            .collect())
+    }
+
+    pub fn resolve_review_thread(&self, thread_id: &str) -> Result<(), String> {
+        self.graphql(
+            "mutation($thread: ID!) { resolveReviewThread(input: { threadId: $thread }) { \
+             thread { id } } }",
+            serde_json::json!({ "thread": thread_id }),
+        )?;
+        Ok(())
+    }
+
+    /// Reply in the thread a review comment opened.
+    pub fn reply_to_review_comment(
+        &self,
+        repo: &str,
+        number: u64,
+        comment_id: i64,
+        body: &str,
+    ) -> Result<(), String> {
+        let payload = serde_json::json!({ "body": body });
+        self.query::<Value>(self.api.post(
+            format!("/repos/{repo}/pulls/{number}/comments/{comment_id}/replies"),
+            Some(&payload),
+        ))?;
+        Ok(())
+    }
+}
+
 fn str_field(value: &Value, key: &str) -> String {
     value
         .get(key)

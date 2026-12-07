@@ -23,7 +23,7 @@ have no effect.
 | Key | Default | Meaning |
 |---|---|---|
 | `user_token` | — | GitLab token; `GITLAB__USER_TOKEN` or `GITLAB_PERSONAL_ACCESS_TOKEN` |
-| `url` | `https://gitlab.com` | GitLab instance URL for the API |
+| `url` | `https://gitlab.com` | GitLab instance URL for the API. Merge request URLs on this host are accepted alongside `gitlab.com`. |
 
 ## `[pr_reviewer]` (review, improve)
 

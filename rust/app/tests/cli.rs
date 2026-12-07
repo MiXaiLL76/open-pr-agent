@@ -36,7 +36,7 @@ case "$*" in
         test -f src/calculator.py || exit 1
         ;;
     esac
-    text='{"review":{"estimated_effort_to_review_[1-5]":3,"risk_level":"medium","merge_recommendation":"needs_review","key_issues_to_review":[{"relevant_file":"src/calculator.py","issue_header":"Division without zero check","issue_content":"The divide method does not guard against a zero divisor.","start_line":12,"end_line":12,"existing_code":"return a / b","improved_code":"raise ValueError","confidence":8}],"security_concerns":"None identified","relevant_tests":"No"}}'
+    text='{"review":{"estimated_effort_to_review_[1-5]":3,"risk_level":"medium","merge_recommendation":"needs_review","key_issues_to_review":[{"relevant_file":"src/calculator.py","issue_header":"Division without zero check","issue_content":"The divide method does not guard against a zero divisor.","start_line":2,"end_line":2,"existing_code":"return a / b","improved_code":"raise ValueError","confidence":8}],"security_concerns":"None identified","relevant_tests":"No"}}'
     ;;
   *"Describe this pull request"*)
     text='{"type":["Enhancement"],"title":"Add calculator","description":"Adds a Calculator class.","pr_files":[{"filename":"src/calculator.py","changes_title":"Added calculator","changes_summary":"New Calculator class.","label":"Enhancement"}]}'
@@ -1317,4 +1317,110 @@ fn review_does_not_publish_text_without_mcp_submission() {
     assert!(out.stdout.contains("did not start the review MCP server"));
     assert!(!requested(&log, "POST", "pulls/123/reviews"));
     assert!(!requested(&log, "POST", "issues/123/comments"));
+}
+
+#[test]
+fn closed_finding_gets_a_thread_reply_and_the_reviewer_sees_people_replies() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    const BEFORE: &str = "5555555555555555555555555555555555555555";
+    const AFTER: &str = "6666666666666666666666666666666666666666";
+    let state = URL_SAFE_NO_PAD.encode(
+        serde_json::json!({"head": BEFORE, "next_id": 2, "findings": [{
+            "id": "F1", "relevant_file": "src/calculator.py",
+            "issue_header": "Division without zero check", "issue_content": "No guard.",
+            "start_line": 2, "end_line": 2, "published_inline": true
+        }]})
+        .to_string(),
+    );
+    let (port, log) = spawn_server(Arc::new(move |method, path, body| {
+        if method == "GET" && path == "/repos/org/repo/pulls/123" {
+            return (200, GH_PR.replace("abc123", AFTER));
+        }
+        if method == "GET" && path.contains(&format!("/compare/{BEFORE}...{AFTER}")) {
+            return (200, serde_json::json!({
+                "merge_base_commit": {"sha": BEFORE},
+                "files": [{
+                    "filename": "src/calculator.py", "status": "modified",
+                    "additions": 1, "deletions": 1, "changes": 2,
+                    "contents_url": "https://api.github.com/repos/org/repo/contents/src/calculator.py",
+                    "patch": "@@ -1 +1 @@\n-before\n+delta-only"
+                }]
+            }).to_string());
+        }
+        if method == "GET" && path.contains("/issues/123/comments?") {
+            let summary = format!(
+                "## PR Reviewer Guide 🔍\n\n<!-- pr-agent:review:full -->\n\nreport\n\n<!-- pr-agent:review:state:v1:{state} -->"
+            );
+            return (
+                200,
+                serde_json::json!([
+                    {"id":101,"user":{"login":"review-bot"},"body":summary}
+                ])
+                .to_string(),
+            );
+        }
+        if method == "GET" && path.contains("/pulls/123/comments?") {
+            return (200, serde_json::json!([
+                {"id":201,"user":{"login":"review-bot"},"path":"src/calculator.py","line":2,
+                 "body":"**Division without zero check**\nNo guard."},
+                {"id":202,"user":{"login":"dev"},"author_association":"MEMBER","in_reply_to_id":201,
+                 "path":"src/calculator.py","body":"Reply sentinel: guarded in the caller"},
+                {"id":203,"user":{"login":"stranger"},"author_association":"NONE","in_reply_to_id":201,
+                 "path":"src/calculator.py","body":"Untrusted sentinel"}
+            ]).to_string());
+        }
+        if method == "POST" && path == "/graphql" {
+            let reply = if body.contains("resolveReviewThread") {
+                serde_json::json!({"data": {"resolveReviewThread": {"thread": {"id": "T1"}}}})
+            } else {
+                serde_json::json!({"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [{
+                    "id": "T1", "isResolved": false, "resolvedBy": null,
+                    "comments": {"nodes": [{"databaseId": 201}]}
+                }]}}}}})
+            };
+            return (200, reply.to_string());
+        }
+        if method == "POST" && path == "/repos/org/repo/pulls/123/comments/201/replies" {
+            return (201, "{}".into());
+        }
+        github_respond(method, path, body)
+    }));
+    let engine = engine_stub("thread-reply");
+    std::fs::write(
+        &engine,
+        r#"#!/bin/sh
+case "$*" in *"Reply sentinel"*) ;; *) echo 'the reply did not reach the prompt' >&2; exit 1 ;; esac
+case "$*" in *"Untrusted sentinel"*) echo 'an untrusted reply reached the prompt' >&2; exit 1 ;; esac
+text='{"review":{"key_issues_to_review":[],"resolved_findings":[{"id":"F1","reason":"Guard added."}]}}'
+escaped=$(printf '%s' "$text" | sed 's/\\/\\\\/g; s/"/\\"/g')
+printf '{"type":"text","part":{"type":"text","text":"%s"}}\n' "$escaped"
+"#,
+    )
+    .unwrap();
+    let out = run(
+        &["--pr_url", "https://github.com/org/repo/pull/123", "review"],
+        &[
+            ("GITHUB__USER_TOKEN", "stub-token"),
+            ("GITHUB__BASE_URL", &format!("http://127.0.0.1:{port}")),
+            ("GITHUB__AGENT_LOGIN", "review-bot"),
+            ("OPENCODE__BINARY", engine.to_str().unwrap()),
+        ],
+        None,
+    );
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let log = log.lock().unwrap();
+    assert!(log.iter().any(|(method, path, body)| {
+        method == "POST"
+            && path == "/repos/org/repo/pulls/123/comments/201/replies"
+            && body.contains("Resolved as of `6666666`. Guard added.")
+    }));
+    assert!(log.iter().any(|(method, path, body)| {
+        method == "POST" && path == "/graphql" && body.contains("resolveReviewThread")
+    }));
+    assert!(log.iter().any(|(method, path, body)| {
+        method == "PATCH"
+            && path == "/repos/org/repo/issues/comments/101"
+            && body.contains("Resolved findings (1)")
+    }));
 }

@@ -64,7 +64,7 @@ context.
 |---|---|
 | GitHub/GitLab review, describe, ask | every changed file fetched at head, written into a scratch git repo with one commit |
 | plain diff outside a checkout | the patch applied to a scratch git repo |
-| plain diff inside a checkout (CI action) | the checkout itself, untouched |
+| plain diff inside a checkout (CI action) | the checkout itself; the patch sits in it as `.pr-agent-review.diff` during the run |
 | doctor | a scratch repo for a one-shot ping |
 
 Scratch paths are unique per call (pid + counter), so parallel runs — webhook
@@ -86,6 +86,27 @@ findings. On success the agent updates the same summary. GitHub skips posting
 an inline finding when an active bot comment already has the same file and
 headline, and a finding published inline stays out of the summary on later
 runs.
+
+An inline finding is posted only where GitHub accepts a comment: both of its
+lines inside one hunk of the file's diff. A finding elsewhere stays in the
+summary, and a rejected review is logged with GitHub's reason.
+
+### What people say
+
+The reviewer also gets what people wrote, as data to check against the code:
+
+- comments on the pull request since the last review;
+- replies in the thread of an inline finding, attached to that finding.
+
+Only the pull request author and repository owners, members and collaborators
+are quoted on GitHub; GitLab quotes every non-system note. A comment that
+starts with `/` is a command and is left out.
+
+When a person resolves the thread of an inline finding, the finding closes
+without asking the reviewer. When the reviewer closes a finding that has an
+inline thread, open-pr-agent replies there with the reason and resolves the
+thread. Thread state comes from GitHub's GraphQL API; if that call fails the
+review runs without it.
 
 A run on a head that already has a published review does nothing. Set
 `PR_REVIEWER__RECHECK_PUBLISHED_HEAD=true` for reviews a person asks for (the
