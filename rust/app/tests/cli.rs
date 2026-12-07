@@ -1427,6 +1427,201 @@ printf '{"type":"text","part":{"type":"text","text":"%s"}}\n' "$escaped"
     }));
 }
 
+/// Re-review a pull request whose bot comment 201 opened thread T1, starting
+/// from `state` (its head is filled in) and with the engine answering
+/// `answer`. GitHub answers the thread reply with `reply_status`. Returns the
+/// run, the requests it made and the review state it published.
+fn rereview_with_thread(
+    test: &str,
+    mut state: serde_json::Value,
+    answer: &str,
+    reply_status: u16,
+) -> (Run, Vec<Request>, serde_json::Value) {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    const BEFORE: &str = "5555555555555555555555555555555555555555";
+    const AFTER: &str = "6666666666666666666666666666666666666666";
+    state["head"] = BEFORE.into();
+    let state = URL_SAFE_NO_PAD.encode(state.to_string());
+    let (port, log) = spawn_server(Arc::new(move |method, path, body| {
+        if method == "GET" && path == "/repos/org/repo/pulls/123" {
+            return (200, GH_PR.replace("abc123", AFTER));
+        }
+        if method == "GET" && path.contains(&format!("/compare/{BEFORE}...{AFTER}")) {
+            return (200, serde_json::json!({
+                "merge_base_commit": {"sha": BEFORE},
+                "files": [{
+                    "filename": "src/calculator.py", "status": "modified",
+                    "additions": 1, "deletions": 1, "changes": 2,
+                    "contents_url": "https://api.github.com/repos/org/repo/contents/src/calculator.py",
+                    "patch": "@@ -1 +1 @@\n-before\n+delta-only"
+                }]
+            }).to_string());
+        }
+        if method == "GET" && path.contains("/issues/123/comments?") {
+            let summary = format!(
+                "## PR Reviewer Guide 🔍\n\n<!-- pr-agent:review:full -->\n\nreport\n\n<!-- pr-agent:review:state:v1:{state} -->"
+            );
+            return (
+                200,
+                serde_json::json!([{"id":101,"user":{"login":"review-bot"},"body":summary}])
+                    .to_string(),
+            );
+        }
+        if method == "GET" && path.contains("/pulls/123/comments?") {
+            return (
+                200,
+                serde_json::json!([
+                    {"id":201,"user":{"login":"review-bot"},"path":"src/calculator.py","line":2,
+                     "body":"**Division without zero check**\nNo guard."}
+                ])
+                .to_string(),
+            );
+        }
+        if method == "POST" && path == "/graphql" {
+            let reply = if body.contains("resolveReviewThread") {
+                serde_json::json!({"data": {"resolveReviewThread": {"thread": {"id": "T1"}}}})
+            } else {
+                serde_json::json!({"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [{
+                    "id": "T1", "isResolved": false, "resolvedBy": null,
+                    "comments": {"nodes": [{"databaseId": 201}]}
+                }]}}}}})
+            };
+            return (200, reply.to_string());
+        }
+        if method == "POST" && path == "/repos/org/repo/pulls/123/comments/201/replies" {
+            return (reply_status, r#"{"message":"stub reply"}"#.into());
+        }
+        github_respond(method, path, body)
+    }));
+    let engine = engine_stub(test);
+    std::fs::write(
+        &engine,
+        format!(
+            r#"#!/bin/sh
+text='{answer}'
+escaped=$(printf '%s' "$text" | sed 's/\\/\\\\/g; s/"/\\"/g')
+printf '{{"type":"text","part":{{"type":"text","text":"%s"}}}}\n' "$escaped"
+"#
+        ),
+    )
+    .unwrap();
+    let out = run(
+        &["--pr_url", "https://github.com/org/repo/pull/123", "review"],
+        &[
+            ("GITHUB__USER_TOKEN", "stub-token"),
+            ("GITHUB__BASE_URL", &format!("http://127.0.0.1:{port}")),
+            ("GITHUB__AGENT_LOGIN", "review-bot"),
+            ("OPENCODE__BINARY", engine.to_str().unwrap()),
+        ],
+        None,
+    );
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let requests = log.lock().unwrap().clone();
+    let summary = requests
+        .iter()
+        .rev()
+        .find(|(method, path, _)| {
+            method == "PATCH" && path == "/repos/org/repo/issues/comments/101"
+        })
+        .map(|(_, _, body)| serde_json::from_str::<serde_json::Value>(body).unwrap())
+        .expect("the summary is updated");
+    let encoded = summary["body"]
+        .as_str()
+        .unwrap()
+        .rsplit_once("<!-- pr-agent:review:state:v1:")
+        .and_then(|(_, state)| state.trim_end().strip_suffix(" -->"))
+        .expect("the summary carries the review state");
+    let published = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).unwrap()).unwrap();
+    (out, requests, published)
+}
+
+const THREAD_REPLY: &str = "/repos/org/repo/pulls/123/comments/201/replies";
+
+fn stored_inline_finding() -> serde_json::Value {
+    serde_json::json!({"next_id": 2, "findings": [{
+        "id": "F1", "relevant_file": "src/calculator.py",
+        "issue_header": "Division without zero check", "issue_content": "No guard.",
+        "start_line": 2, "end_line": 2, "published_inline": true
+    }]})
+}
+
+#[test]
+fn a_failed_thread_closure_is_kept_for_the_next_review() {
+    let (_, requests, published) = rereview_with_thread(
+        "thread-closure-fails",
+        stored_inline_finding(),
+        r#"{"review":{"key_issues_to_review":[],"resolved_findings":[{"id":"F1","reason":"Guard added."}]}}"#,
+        403,
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|(method, path, _)| method == "POST" && path == THREAD_REPLY)
+    );
+    // The thread is not resolved before it says why.
+    assert!(
+        !requests
+            .iter()
+            .any(|(_, _, body)| body.contains("resolveReviewThread"))
+    );
+    // The finding is gone from the state; its open thread is not.
+    assert_eq!(published["findings"], serde_json::json!([]));
+    assert_eq!(
+        published["pending_closures"],
+        serde_json::json!([{
+            "comment": 201,
+            "note": "Resolved as of `6666666`. Guard added.",
+            "replied": false
+        }])
+    );
+}
+
+#[test]
+fn a_pending_thread_closure_is_finished_without_a_second_reply() {
+    let (_, requests, published) = rereview_with_thread(
+        "thread-closure-retry",
+        serde_json::json!({"next_id": 2, "findings": [], "pending_closures": [
+            {"comment": 201, "note": "", "replied": true}
+        ]}),
+        r#"{"review":{"key_issues_to_review":[]}}"#,
+        201,
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|(_, _, body)| body.contains("resolveReviewThread"))
+    );
+    assert!(!requests.iter().any(|(_, path, _)| path == THREAD_REPLY));
+    assert!(published.get("pending_closures").is_none());
+}
+
+#[test]
+fn an_answer_without_a_findings_list_closes_nothing() {
+    let (out, requests, published) = rereview_with_thread(
+        "review-without-list",
+        stored_inline_finding(),
+        r#"{"review":{"resolved_findings":[{"id":"F1","reason":"Guard added."}]}}"#,
+        201,
+    );
+    assert!(
+        format!("{}{}", out.stdout, out.stderr).contains("rules on nothing"),
+        "{}{}",
+        out.stdout,
+        out.stderr
+    );
+    assert!(!requests.iter().any(|(_, path, _)| path == THREAD_REPLY));
+    assert!(
+        !requests
+            .iter()
+            .any(|(_, _, body)| body.contains("resolveReviewThread"))
+    );
+    assert_eq!(published["findings"][0]["id"], "F1");
+    // The stored finding now names its comment by id.
+    assert_eq!(published["findings"][0]["published_inline_comment"], 201);
+    assert!(published.get("pending_closures").is_none());
+}
+
 #[test]
 fn review_reads_the_whole_repository_and_keeps_findings_to_the_change() {
     // The "host": a local repository whose head holds a changed file and one

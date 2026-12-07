@@ -114,7 +114,14 @@ pub struct Review {
     pub score: Option<i64>,
     #[serde(default, deserialize_with = "de_strip_literal")]
     pub relevant_tests: Option<String>,
-    pub key_issues_to_review: Vec<KeyIssuesComponentLink>,
+    /// Required by the contract, and the tool schema says so. An answer
+    /// without the list still loads: "no list" rules on nothing, while an
+    /// empty list says there are no findings, and the pipeline tells them
+    /// apart. No `serde(default)` here: serde already reads a missing
+    /// `Option` as `None`, and schemars drops a defaulted field from
+    /// `required`.
+    #[schemars(required)]
+    pub key_issues_to_review: Option<Vec<KeyIssuesComponentLink>>,
     /// Previous findings that no longer apply, each with the reason.
     #[serde(default)]
     pub resolved_findings: Option<Vec<ResolvedFinding>>,
@@ -304,8 +311,36 @@ review:
         assert_eq!(review.estimated_effort_to_review, Some(3));
         assert_eq!(review.risk_level.as_deref(), Some("medium"));
         assert_eq!(review.merge_recommendation.as_deref(), Some("needs_review"));
-        assert_eq!(review.key_issues_to_review.len(), 1);
-        assert_eq!(review.key_issues_to_review[0].confidence, Some(7.0));
+        let issues = review.key_issues_to_review.unwrap();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].confidence, Some(7.0));
+    }
+
+    #[test]
+    fn an_omitted_findings_list_differs_from_an_empty_one() {
+        let load = |review: Value| {
+            serde_json::from_value::<PrReview>(serde_json::json!({ "review": review }))
+                .unwrap()
+                .review
+                .key_issues_to_review
+        };
+        assert_eq!(load(serde_json::json!({})), None);
+        assert_eq!(
+            load(serde_json::json!({ "key_issues_to_review": null })),
+            None
+        );
+        assert_eq!(
+            load(serde_json::json!({ "key_issues_to_review": [] })),
+            Some(Vec::new())
+        );
+        // The reviewer is still told to send the list.
+        let schema = serde_json::to_value(schemars::schema_for!(Review)).unwrap();
+        assert!(
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from("key_issues_to_review"))
+        );
     }
 
     #[test]

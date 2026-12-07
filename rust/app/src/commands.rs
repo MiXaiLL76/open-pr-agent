@@ -227,7 +227,7 @@ mod tests {
     fn yaml_reply_parses_with_fence() {
         let text = "```yaml\nreview:\n  key_issues_to_review: []\n```";
         let answer: PrReview = parse_yaml_reply(text).unwrap();
-        assert!(answer.review.key_issues_to_review.is_empty());
+        assert_eq!(answer.review.key_issues_to_review, Some(Vec::new()));
     }
 
     #[test]

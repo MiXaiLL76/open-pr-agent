@@ -285,20 +285,31 @@ impl GithubClient {
         Ok(())
     }
 
-    /// Publish review findings as one review with inline comments.
+    /// Publish review findings as one review with inline comments. Returns
+    /// the review id, the handle for listing the comments it created.
     pub fn create_review(
         &self,
         repo: &str,
         number: u64,
         body: &str,
         comments: &[Value],
-    ) -> Result<(), String> {
+    ) -> Result<Option<i64>, String> {
         let payload = serde_json::json!({ "body": body, "event": "COMMENT", "comments": comments });
-        self.query::<Value>(self.api.post(
+        let review: Value = self.query(self.api.post(
             format!("/repos/{repo}/pulls/{number}/reviews"),
             Some(&payload),
         ))?;
-        Ok(())
+        Ok(review.get("id").and_then(Value::as_i64))
+    }
+
+    /// The inline comments one review created.
+    pub fn review_comments(
+        &self,
+        repo: &str,
+        number: u64,
+        review: i64,
+    ) -> Result<Vec<Value>, String> {
+        self.get_all(&format!("{repo}/pulls/{number}/reviews/{review}/comments"))
     }
 }
 

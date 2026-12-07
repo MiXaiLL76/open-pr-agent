@@ -145,14 +145,15 @@ impl OpenCodeHandler {
         }
     }
 
-    /// Stable session id for `/ask`: `ses_pr-<owner>-<repo>-<n>`, so the
+    /// Stable session id for `/ask`: `ses_pr-<owner>_2F<repo>-<n>`, so the
     /// dialogue history lives in the opencode session across runs. opencode
     /// validates ids start with `ses_`.
     pub fn session_for_ask(&self, repo_full_name: &str, pr_number: u64) -> String {
-        let repo = repo_full_name.replace('/', "-");
         format!(
             "ses_{}-{}-{}",
-            self.settings.ask_session_prefix, repo, pr_number
+            self.settings.ask_session_prefix,
+            session_slug(repo_full_name),
+            pr_number
         )
     }
 
@@ -549,17 +550,19 @@ impl OpenCodeHandler {
     }
 }
 
-/// Keep a session id component to letters, digits, `-` and `_`.
+/// Spell a session id component with letters, digits and `-`, escaping every
+/// other byte as `_XX`. Distinct inputs stay distinct: folding `/` into `-`
+/// gave `a-b/c` and `a/b-c` one session, and with it one conversation.
 fn session_slug(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect()
+    let mut slug = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || byte == b'-' {
+            slug.push(char::from(byte));
+        } else {
+            slug.push_str(&format!("_{byte:02X}"));
+        }
+    }
+    slug
 }
 
 /// The model+provider env the review carries, if any.
@@ -1584,11 +1587,25 @@ esac
         // opencode validates that session ids start with `ses_`.
         assert_eq!(
             handler.session_for_ask("owner/repo", 54),
-            "ses_pr-owner-repo-54"
+            "ses_pr-owner_2Frepo-54"
         );
         assert_eq!(
             handler.session_for_head("review", "owner/repo", 54, "abc123"),
-            "ses_pr_review-owner-repo-54-abc123"
+            "ses_pr_review-owner_2Frepo-54-abc123"
+        );
+        // Repositories whose names differ only in where the separator sits
+        // never share a session.
+        assert_ne!(
+            handler.session_for_head("review", "a-b/c", 54, "abc123"),
+            handler.session_for_head("review", "a/b-c", 54, "abc123")
+        );
+        assert_ne!(
+            handler.session_for_head("review", "a_2Fb/c", 54, "abc123"),
+            handler.session_for_head("review", "a/b/c", 54, "abc123")
+        );
+        assert_ne!(
+            handler.session_for_ask("a-b/c", 54),
+            handler.session_for_ask("a/b-c", 54)
         );
         // Two pull requests on one head, or two commands, never share a session.
         assert_ne!(

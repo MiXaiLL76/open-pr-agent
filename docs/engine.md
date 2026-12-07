@@ -9,7 +9,7 @@ providers and auth live in the opencode configuration.
 ```
 opencode run --format json --archived \
              --agent pr-reviewer \
-             --session ses_pr_review-<owner>-<repo>-<n>-<head-sha> \
+             --session ses_pr_review-<owner>_2F<repo>-<n>-<head-sha> \
              <task prompt>
 ```
 
@@ -126,6 +126,15 @@ inline thread, open-pr-agent replies there with the reason and resolves the
 thread. Thread state comes from GitHub's GraphQL API; if that call fails the
 review runs without it.
 
+Each stored finding records the id of its inline comment, so two findings with
+the same headline in one file keep separate threads. A reply or a resolution
+that GitHub does not accept is kept in the review state and finished by the
+next review, without repeating a reply that already went through.
+
+A review answer without the `key_issues_to_review` list rules on nothing: the
+previous findings stay open and its `resolved_findings` are ignored. An empty
+list is an answer, and resolutions next to it apply.
+
 A run on a head that already has a published review does nothing. Set
 `PR_REVIEWER__RECHECK_PUBLISHED_HEAD=true` for reviews a person asks for (the
 comment-command workflow does) to review that head again.
@@ -134,16 +143,22 @@ comment-command workflow does) to review that head again.
 
 | Command | Session id | Effect |
 |---|---|---|
-| review / improve | `ses_pr_review-<owner>-<repo>-<n>-<head-sha>` | idempotent: re-running the same push of one PR replays the same session |
-| describe | `ses_pr_describe-<owner>-<repo>-<n>-<head-sha>` | separate from the review of the same push |
+| review / improve | `ses_pr_review-<owner>_2F<repo>-<n>-<head-sha>` | idempotent: re-running the same push of one PR replays the same session |
+| describe | `ses_pr_describe-<owner>_2F<repo>-<n>-<head-sha>` | separate from the review of the same push |
 | requested recheck | the review id plus `-recheck-<unix-time>` | a second look at a published head starts a clean session |
-| ask | `ses_pr-<owner>-<repo>-<n>` | dialogue history persists across questions on one PR |
+| ask | `ses_pr-<owner>_2F<repo>-<n>` | dialogue history persists across questions on one PR |
 | plain diff | `ses_pr_head-<diff-digest>` | idempotent per patch content |
 
-Session ids must start with `ses_` (opencode validates the prefix). Characters
-outside letters, digits, `-` and `_` become `-`. The id names the repository
-and the pull request because a head SHA is not unique to one: a branch with
-pull requests into two base branches has one head and two reviews.
+Session ids must start with `ses_` (opencode validates the prefix). In the
+repository name every byte outside letters, digits and `-` is written as `_`
+plus its two hex digits, so `/` is `_2F` and `.` is `_2E`. The escape keeps
+different repositories apart: `a-b/c` and `a/b-c` are two sessions. The id
+names the repository and the pull request because a head SHA is not unique to
+one: a branch with pull requests into two base branches has one head and two
+reviews.
+
+The id does not name the host. Give each host its own OpenCode data directory
+when one store serves the same repository path on two hosts.
 
 The webhook server runs one pipeline at a time per pull-request URL; events
 for different pull requests run in parallel.

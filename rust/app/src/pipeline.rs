@@ -482,8 +482,29 @@ const FINDING_INLINE: &str = "published_inline";
 /// The title the finding's inline comment was posted under. The reviewer may
 /// reword the finding later; the comment keeps this title.
 const FINDING_INLINE_TITLE: &str = "published_inline_title";
+/// The id of the finding's inline comment. The id is the link: a title is
+/// shared by every finding with that headline in the file.
+const FINDING_INLINE_COMMENT: &str = "published_inline_comment";
 /// The field the reviewer sets to continue a previous finding.
 const FINDING_PREVIOUS_ID: &str = "previous_id";
+
+/// The most thread closures a state carries, so one that GitHub never
+/// confirms cannot grow the state without bound.
+const MAX_PENDING_CLOSURES: usize = 50;
+
+/// An inline thread that is still to be closed: the reply or the resolution
+/// did not reach GitHub when its finding closed.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct PendingClosure {
+    /// The comment that opened the thread.
+    comment: i64,
+    /// Why the finding closed; empty once it is in the thread.
+    note: String,
+    /// The note is in the thread and only the resolution is owed, so a retry
+    /// does not say it twice.
+    #[serde(default)]
+    replied: bool,
+}
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ReviewState {
@@ -493,6 +514,11 @@ struct ReviewState {
     /// its finding resolves.
     #[serde(default)]
     next_id: u64,
+    /// Threads of findings that left `findings` but are not closed on GitHub
+    /// yet. Without this record a failed closure would be forgotten with the
+    /// finding.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending_closures: Vec<PendingClosure>,
 }
 
 impl ReviewState {
@@ -536,6 +562,7 @@ impl ReviewState {
             head: self.head.clone(),
             findings: self.findings.iter().map(without_code).collect(),
             next_id: self.next_id,
+            pending_closures: self.pending_closures.clone(),
         };
         for state in [self, &compact] {
             let Ok(bytes) = serde_json::to_vec(state) else {
@@ -649,6 +676,7 @@ fn reconcile_findings(
                 FINDING_ID,
                 FINDING_INLINE,
                 FINDING_INLINE_TITLE,
+                FINDING_INLINE_COMMENT,
             ] {
                 fields.remove(key);
             }
@@ -680,7 +708,16 @@ fn reconcile_findings(
                 }
                 // The link to the comment outlives a reworded title and a
                 // move: the old thread still belongs to this finding.
-                if let Some(title) = before.get(FINDING_INLINE_TITLE).cloned() {
+                if let Some(comment) = before.get(FINDING_INLINE_COMMENT).cloned() {
+                    set_finding_field(&mut item, FINDING_INLINE_COMMENT, comment);
+                }
+                // A state written before titles were stored: the comment
+                // carries the headline the finding had then.
+                let title = before
+                    .get(FINDING_INLINE_TITLE)
+                    .cloned()
+                    .or_else(|| published_inline(&before).then(|| before["issue_header"].clone()));
+                if let Some(title) = title {
                     set_finding_field(&mut item, FINDING_INLINE_TITLE, title);
                 }
                 set_finding_field(&mut item, FINDING_ID, Yaml::String(id.clone()));
@@ -853,6 +890,8 @@ struct PreviousInline {
     /// The person who resolved the thread, when someone other than the
     /// reviewer did.
     dismissed_by: Option<String>,
+    /// The thread is resolved, by anyone.
+    resolved: bool,
 }
 
 /// Whose comments are whose on one host.
@@ -985,6 +1024,7 @@ impl ReviewHistory {
                     replies,
                     thread: None,
                     dismissed_by: None,
+                    resolved: false,
                 })
             })
             .collect();
@@ -1004,6 +1044,7 @@ impl ReviewHistory {
                 .iter_mut()
                 .find(|comment| comment.id == thread.root_comment)
             {
+                comment.resolved = thread.resolved_by.is_some();
                 comment.dismissed_by = thread
                     .resolved_by
                     .filter(|login| !same_login(login, reviewer));
@@ -1012,17 +1053,48 @@ impl ReviewHistory {
         }
     }
 
-    /// The newest inline comment the reviewer posted for a finding.
+    /// The inline comment the reviewer posted for a finding.
     fn thread_for(&self, finding: &Yaml) -> Option<&PreviousInline> {
+        // The stored id names one comment. A title does not: two findings
+        // with one headline in a file would both land on the newest comment,
+        // and resolving that thread would close both.
+        if let Some(id) = finding.get(FINDING_INLINE_COMMENT).and_then(Yaml::as_i64) {
+            return self.inline.iter().find(|comment| comment.id == id);
+        }
+        // A state written before ids were stored names the comment by its
+        // title. A finding that was never published inline has no comment,
+        // whatever other findings are called.
+        let title = match finding.get(FINDING_INLINE_TITLE).and_then(Yaml::as_str) {
+            Some(title) => title,
+            None if published_inline(finding) => finding["issue_header"].as_str()?,
+            None => return None,
+        }
+        .trim();
         let path = finding["relevant_file"].as_str()?;
-        let title = finding[FINDING_INLINE_TITLE]
-            .as_str()
-            .or_else(|| finding["issue_header"].as_str())?
-            .trim();
-        self.inline
-            .iter()
-            .rev()
-            .find(|comment| comment.path == path && comment.title.trim() == title)
+        let end = finding["end_line"].as_i64();
+        let titled = || {
+            self.inline
+                .iter()
+                .rev()
+                .filter(|comment| comment.path == path && comment.title.trim() == title)
+        };
+        // Among comments with one title, the one on the finding's line is
+        // its own; the newest is the best guess left.
+        titled()
+            .find(|comment| comment.line.is_some() && comment.line == end)
+            .or_else(|| titled().next())
+    }
+
+    /// Record the comment id on stored findings that still name their comment
+    /// by title, so the link no longer depends on the title being unique.
+    fn bind_comments(&self, findings: &mut [Yaml]) {
+        for finding in findings {
+            if finding.get(FINDING_INLINE_COMMENT).is_none()
+                && let Some(id) = self.thread_for(finding).map(|comment| comment.id)
+            {
+                set_finding_field(finding, FINDING_INLINE_COMMENT, Yaml::Number(id.into()));
+            }
+        }
     }
 
     /// Previous findings whose thread a person resolved: `(id, reason)`.
@@ -1042,11 +1114,12 @@ impl ReviewHistory {
             .collect()
     }
 
-    fn already_posted(&self, comment: &Json) -> bool {
+    /// The comment that already says what `comment` would, where it would.
+    fn posted_at(&self, comment: &Json) -> Option<&PreviousInline> {
         let title = comment["body"]
             .as_str()
             .and_then(|body| body.lines().next());
-        self.inline.iter().any(|previous| {
+        self.inline.iter().rev().find(|previous| {
             // The same title on other lines is a finding that moved: it
             // needs a comment where it is now.
             previous.line.is_some()
@@ -1151,30 +1224,71 @@ impl HostClient<'_> {
         }
     }
 
-    /// Tell the thread of a closed finding why it closed, then resolve it.
-    fn close_inline_thread(&self, repo: &str, number: u64, comment: &PreviousInline, note: &str) {
+    /// Tell the thread of each closed finding why it closed, then resolve it.
+    /// Returns the closures GitHub did not confirm; the caller stores them so
+    /// the next review finishes the job.
+    fn close_inline_threads(
+        &self,
+        repo: &str,
+        number: u64,
+        closures: Vec<PendingClosure>,
+        history: &ReviewHistory,
+    ) -> Vec<PendingClosure> {
         let Self::GitHub(client) = self else {
-            return;
+            return Vec::new();
         };
         let loc = Loc {
             module: "github",
             func: "close_thread",
         };
-        if let Err(error) = client.reply_to_review_comment(repo, number, comment.id, note) {
-            warning(
-                &loc,
-                &format!("Could not reply in the review thread: {error}"),
-            );
-            return;
+        let mut pending = Vec::new();
+        for mut closure in closures {
+            // A deleted comment has no thread left to close, and a resolved
+            // thread is closed already.
+            let Some(comment) = history
+                .inline
+                .iter()
+                .find(|comment| comment.id == closure.comment)
+                .filter(|comment| !comment.resolved)
+            else {
+                continue;
+            };
+            if !closure.replied {
+                if let Err(error) =
+                    client.reply_to_review_comment(repo, number, comment.id, &closure.note)
+                {
+                    warning(
+                        &loc,
+                        &format!(
+                            "Could not reply in the review thread; the next review tries again: {error}"
+                        ),
+                    );
+                    pending.push(closure);
+                    continue;
+                }
+                closure.replied = true;
+                closure.note.clear();
+            }
+            match &comment.thread {
+                Some(thread) => {
+                    if let Err(error) = client.resolve_review_thread(thread) {
+                        warning(
+                            &loc,
+                            &format!(
+                                "Could not resolve the review thread; the next review tries again: {error}"
+                            ),
+                        );
+                        pending.push(closure);
+                    }
+                }
+                // Without thread state the resolution waits for a run that
+                // has it.
+                None => pending.push(closure),
+            }
         }
-        if let Some(thread) = &comment.thread
-            && let Err(error) = client.resolve_review_thread(thread)
-        {
-            warning(
-                &loc,
-                &format!("Could not resolve the review thread: {error}"),
-            );
-        }
+        let surplus = pending.len().saturating_sub(MAX_PENDING_CLOSURES);
+        pending.drain(..surplus);
+        pending
     }
 
     fn review_delta(
@@ -1311,11 +1425,37 @@ impl HostClient<'_> {
     /// Publish inline review findings. GitLab inline publication needs the
     /// discussions API (position objects); until it ports, findings stay in
     /// the summary comment, which is what the original did without gfm.
-    fn create_inline_review(&self, repo: &str, number: u64, comments: &[Json]) -> bool {
+    ///
+    /// Returns the id of each created comment, in the order of `comments`,
+    /// or nothing when the review was not published. An id is missing when
+    /// GitHub does not report it; that finding is then matched by title.
+    fn create_inline_review(
+        &self,
+        repo: &str,
+        number: u64,
+        comments: &[Json],
+    ) -> Option<Vec<Option<i64>>> {
         match self {
             HostClient::GitHub(c) => {
                 match c.create_review(repo, number, "Review findings", comments) {
-                    Ok(()) => true,
+                    Ok(review) => {
+                        let posted = review
+                            .ok_or_else(|| "the review has no id".to_owned())
+                            .and_then(|review| c.review_comments(repo, number, review))
+                            .unwrap_or_else(|error| {
+                                info(
+                                    &Loc {
+                                        module: "github",
+                                        func: "review_comments",
+                                    },
+                                    &format!(
+                                        "The ids of the new inline comments are unavailable, so their findings are matched by title: {error}"
+                                    ),
+                                );
+                                Vec::new()
+                            });
+                        Some(posted_comment_ids(comments, &posted))
+                    }
                     Err(error) => {
                         warning(
                             &Loc {
@@ -1326,11 +1466,11 @@ impl HostClient<'_> {
                                 "Inline comments were rejected; the findings stay in the summary: {error}"
                             ),
                         );
-                        false
+                        None
                     }
                 }
             }
-            HostClient::GitLab(_) => false,
+            HostClient::GitLab(_) => None,
         }
     }
 
@@ -1684,6 +1824,7 @@ fn review_hosted(
             head: ctx.head_sha.clone(),
             findings: previous.findings.clone(),
             next_id: previous.next_id,
+            pending_closures: previous.pending_closures.clone(),
         }
         .append_to(&mut body);
         if let Err(error) = client.publish_review_summary(repo_full, ctx.number, Some(*id), &body) {
@@ -1822,26 +1963,26 @@ fn review_hosted(
         })
         .map(|issues| findings_in_changed_files(issues, &ctx.files));
     // An answer without the list rules on nothing: the previous findings stay
-    // open. Failing here would fail every later review of the pull request,
-    // because the published state is what asks for the list.
+    // open, and its resolved_findings are not applied either, since half an
+    // answer is no evidence that a finding is gone. Failing here would fail
+    // every later review of the pull request, because the published state is
+    // what asks for the list.
+    let verdicts = if fresh.is_some() {
+        resolved_verdicts(&review_value)
+    } else {
+        Vec::new()
+    };
     let fresh = fresh.or_else(|| {
         previous.map(|_| {
             warning(
                 &prepare,
-                "The review answer has no key_issues_to_review list; previous findings stay open and unchecked",
+                "The review answer has no key_issues_to_review list, so it rules on nothing: previous findings stay open and its resolved_findings are ignored",
             );
             Vec::new()
         })
     });
-    let reconciled = fresh.map(|fresh| {
-        reconcile_findings(
-            previous,
-            &fresh,
-            &resolved_verdicts(&review_value),
-            &dismissed,
-            &ctx.files,
-        )
-    });
+    let reconciled =
+        fresh.map(|fresh| reconcile_findings(previous, &fresh, &verdicts, &dismissed, &ctx.files));
     if let Some(reconciled) = &reconciled {
         review_value["key_issues_to_review"] = Yaml::Sequence(reconciled.findings.clone());
     }
@@ -1861,13 +2002,29 @@ fn review_hosted(
     // review comment; published findings leave the summary and stay marked
     // in the state, so a later review does not bring them back into it.
     let mut state_findings = findings(&complete_review).to_vec();
+    // Before anything new is posted, the comments on the host are the ones
+    // the stored findings were published as.
+    history.bind_comments(&mut state_findings);
+    // Thread closures the previous run could not finish come first.
+    let mut closures: Vec<PendingClosure> =
+        previous.map_or_else(Vec::new, |previous| previous.pending_closures.clone());
+    let mut close = |comment: &PreviousInline, note: String| {
+        if !comment.resolved && !closures.iter().any(|closure| closure.comment == comment.id) {
+            closures.push(PendingClosure {
+                comment: comment.id,
+                note,
+                replied: false,
+            });
+        }
+    };
     let inline = settings
         .bool("pr_reviewer", "inline_key_issues")
         .unwrap_or(false);
     if inline {
         let mut comments = vec![];
         let mut candidates = vec![];
-        let mut on_thread = vec![];
+        // Findings with a comment on the host, and that comment's id.
+        let mut on_thread: Vec<(usize, Option<i64>)> = vec![];
         let mut superseded = vec![];
         for (index, issue) in state_findings.iter().enumerate() {
             // A finding carried over from an earlier run still has the line
@@ -1881,28 +2038,27 @@ fn review_hosted(
             if published_inline(issue) || !restated {
                 continue;
             }
-            match inline_comment(issue, &ctx.files) {
-                Some(comment) if history.already_posted(&comment) => on_thread.push(index),
-                Some(comment) => {
-                    comments.push(comment);
-                    candidates.push(index);
-                    // The comment this one replaces, when the finding moved.
-                    if let Some(old) = history.thread_for(issue)
-                        && old.dismissed_by.is_none()
-                    {
-                        superseded.push(old);
-                    }
-                }
-                None => {}
+            let Some(comment) = inline_comment(issue, &ctx.files) else {
+                continue;
+            };
+            if let Some(posted) = history.posted_at(&comment) {
+                on_thread.push((index, Some(posted.id)));
+                continue;
+            }
+            comments.push(comment);
+            candidates.push(index);
+            // The comment this one replaces, when the finding moved.
+            if let Some(old) = history.thread_for(issue) {
+                superseded.push(old);
             }
         }
-        if !comments.is_empty() && client.create_inline_review(repo_full, ctx.number, &comments) {
+        if !comments.is_empty()
+            && let Some(posted) = client.create_inline_review(repo_full, ctx.number, &comments)
+        {
             for old in superseded {
-                client.close_inline_thread(
-                    repo_full,
-                    ctx.number,
+                close(
                     old,
-                    "Superseded by a newer comment on this finding.",
+                    "Superseded by a newer comment on this finding.".to_owned(),
                 );
             }
             info(
@@ -1915,13 +2071,25 @@ fn review_hosted(
                     comments.len()
                 ),
             );
-            on_thread.extend(candidates);
+            on_thread.extend(candidates.into_iter().zip(posted));
         }
-        for index in on_thread {
+        for (index, comment) in on_thread {
             let finding = &mut state_findings[index];
             let title = finding["issue_header"].clone();
             set_finding_field(finding, FINDING_INLINE, Yaml::Bool(true));
             set_finding_field(finding, FINDING_INLINE_TITLE, title);
+            match comment {
+                Some(id) => {
+                    set_finding_field(finding, FINDING_INLINE_COMMENT, Yaml::Number(id.into()));
+                }
+                // The id of the comment this finding had before now names a
+                // superseded thread; the title finds the new comment.
+                None => {
+                    if let Yaml::Mapping(fields) = finding {
+                        fields.remove(FINDING_INLINE_COMMENT);
+                    }
+                }
+            }
         }
         let in_summary: Vec<Yaml> = state_findings
             .iter()
@@ -1940,18 +2108,19 @@ fn review_hosted(
         .unwrap_or(false);
     let markdown = render_review_markdown(&review_value, true, intro);
     // A closed finding with an inline thread gets the reason there, and the
-    // thread is resolved; a thread a person resolved needs neither.
+    // thread is resolved; a thread that is resolved already needs neither.
     if let Some(reconciled) = &reconciled {
         let head: String = ctx.head_sha.chars().take(7).collect();
         for (finding, reason) in &reconciled.resolved {
-            if let Some(comment) = history.thread_for(finding)
-                && comment.dismissed_by.is_none()
-            {
+            if let Some(comment) = history.thread_for(finding) {
                 let note = format!("Resolved as of `{head}`. {reason}");
-                client.close_inline_thread(repo_full, ctx.number, comment, note.trim());
+                close(comment, note.trim().to_owned());
             }
         }
     }
+    // What GitHub does not confirm goes into the state: the findings leave
+    // it now, and nothing else would remember their open threads.
+    let pending_closures = client.close_inline_threads(repo_full, ctx.number, closures, &history);
     let mut body = format!(
         "{REVIEW_HEADING}\n\n{REVIEW_MARKER}\n\n**Last reviewed:** {}\n\n{}",
         crate::logging::utc_datetime(),
@@ -1973,6 +2142,7 @@ fn review_hosted(
                 head: ctx.head_sha.clone(),
                 findings: state_findings,
                 next_id: reconciled.next_id,
+                pending_closures,
             }
             .append_to(&mut body);
         }
@@ -2648,6 +2818,30 @@ fn inline_comment(issue: &Yaml, files: &[DiffFile]) -> Option<Json> {
         comment["start_side"] = json!("RIGHT");
     }
     Some(comment)
+}
+
+/// The id GitHub gave each comment of a published review, in the order the
+/// comments were sent. GitHub lists a review's comments without saying which
+/// request entry each came from, so they are paired by file and text, and by
+/// line where the listing has one; equal comments pair up in order.
+fn posted_comment_ids(sent: &[Json], posted: &[Json]) -> Vec<Option<i64>> {
+    let text = |comment: &Json| comment["body"].as_str().map(|body| body.trim().to_owned());
+    let mut taken = HashSet::new();
+    sent.iter()
+        .map(|comment| {
+            let id = posted
+                .iter()
+                .filter(|candidate| {
+                    candidate["path"] == comment["path"]
+                        && text(candidate) == text(comment)
+                        && (candidate["line"].is_null() || candidate["line"] == comment["line"])
+                })
+                .filter_map(|candidate| candidate["id"].as_i64())
+                .find(|id| !taken.contains(id))?;
+            taken.insert(id);
+            Some(id)
+        })
+        .collect()
 }
 
 /// The line ranges of the new file version that a patch shows, one per hunk.
@@ -3485,6 +3679,7 @@ mod tests {
                 finding("{relevant_file: b.rs, issue_header: Typo, start_line: 9, end_line: 9}"),
             ],
             next_id: 0,
+            pending_closures: Vec::new(),
         };
         state.assign_missing_ids();
         state
@@ -3616,16 +3811,7 @@ mod tests {
         assert_eq!(reconciled.restated, HashSet::from(["F1".to_owned()]));
 
         let history = ReviewHistory {
-            inline: vec![PreviousInline {
-                id: 10,
-                path: "a.rs".into(),
-                title: "Leak".into(),
-                body: "**Leak**\nThe handle leaks.".into(),
-                line: Some(4),
-                replies: Vec::new(),
-                thread: None,
-                dismissed_by: None,
-            }],
+            inline: vec![inline_comment_at(10, "Leak", Some(4))],
             ..ReviewHistory::default()
         };
         assert_eq!(
@@ -3636,8 +3822,151 @@ mod tests {
         // The comment counts as posted only where it sits: the same title on
         // other lines is a finding that moved and needs a new comment.
         let comment = |line: i64| json!({"path": "a.rs", "line": line, "body": "**Leak**\nText"});
-        assert!(history.already_posted(&comment(4)));
-        assert!(!history.already_posted(&comment(9)));
+        assert_eq!(
+            history.posted_at(&comment(4)).map(|posted| posted.id),
+            Some(10)
+        );
+        assert!(history.posted_at(&comment(9)).is_none());
+    }
+
+    fn inline_comment_at(id: i64, title: &str, line: Option<i64>) -> PreviousInline {
+        PreviousInline {
+            id,
+            path: "a.rs".into(),
+            title: title.into(),
+            body: format!("**{title}**\nText"),
+            line,
+            replies: Vec::new(),
+            thread: None,
+            dismissed_by: None,
+            resolved: false,
+        }
+    }
+
+    #[test]
+    fn findings_with_one_title_keep_their_own_threads() {
+        let mut history = ReviewHistory {
+            inline: vec![
+                inline_comment_at(10, "Leak", Some(4)),
+                inline_comment_at(11, "Leak", Some(40)),
+            ],
+            ..ReviewHistory::default()
+        };
+        let stored = |line: i64, comment: i64| {
+            finding(&format!(
+                "{{relevant_file: a.rs, issue_header: Leak, start_line: {line}, end_line: {line}, \
+                 published_inline: true, published_inline_title: Leak, published_inline_comment: {comment}}}"
+            ))
+        };
+        let (first, second) = (stored(4, 10), stored(40, 11));
+        let thread = |history: &ReviewHistory, finding: &Yaml| {
+            history.thread_for(finding).map(|comment| comment.id)
+        };
+        assert_eq!(thread(&history, &first), Some(10));
+        assert_eq!(thread(&history, &second), Some(11));
+
+        // A person resolving the newer thread dismisses its finding only.
+        history.inline[1].dismissed_by = Some("dev".into());
+        let mut state = ReviewState {
+            head: "1".repeat(40),
+            findings: vec![first, second],
+            next_id: 0,
+            pending_closures: Vec::new(),
+        };
+        state.assign_missing_ids();
+        let dismissed: Vec<_> = history
+            .dismissed(&state)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(dismissed, ["F2"]);
+
+        // A new finding that happens to share the title owns neither thread,
+        // and a finding whose comment is gone does not adopt another one.
+        let new =
+            finding("{relevant_file: a.rs, issue_header: Leak, start_line: 70, end_line: 70}");
+        assert_eq!(thread(&history, &new), None);
+        assert_eq!(thread(&history, &stored(4, 99)), None);
+
+        // A state written before ids were stored is bound by title, to the
+        // comment on the finding's own line.
+        let mut legacy = vec![
+            finding(
+                "{relevant_file: a.rs, issue_header: Leak, start_line: 4, end_line: 4, published_inline: true}",
+            ),
+            finding(
+                "{relevant_file: a.rs, issue_header: Leak, start_line: 40, end_line: 40, published_inline: true}",
+            ),
+            new,
+        ];
+        history.bind_comments(&mut legacy);
+        let bound: Vec<_> = legacy
+            .iter()
+            .map(|finding| finding[FINDING_INLINE_COMMENT].as_i64())
+            .collect();
+        assert_eq!(bound, [Some(10), Some(11), None]);
+    }
+
+    #[test]
+    fn the_comment_link_survives_a_restated_finding() {
+        let mut state = previous_state();
+        for (key, value) in [
+            (FINDING_INLINE_TITLE, Yaml::String("Leak".into())),
+            (FINDING_INLINE_COMMENT, Yaml::Number(10.into())),
+        ] {
+            set_finding_field(&mut state.findings[0], key, value);
+        }
+        let files = [changed("a.rs"), changed("b.rs"), changed("gone.rs")];
+        // Moved, and the reviewer tries to point the finding at another comment.
+        let fresh = [finding(
+            "{relevant_file: a.rs, issue_header: Leak, start_line: 30, end_line: 31, previous_id: F1, published_inline_comment: 77}",
+        )];
+        let reconciled = reconcile_findings(Some(&state), &fresh, &[], &[], &files);
+        let moved = reconciled
+            .findings
+            .iter()
+            .find(|finding| finding_id(finding) == Some("F1"))
+            .unwrap();
+        assert!(!published_inline(moved));
+        assert_eq!(moved[FINDING_INLINE_COMMENT].as_i64(), Some(10));
+    }
+
+    #[test]
+    fn new_comment_ids_pair_with_the_comments_sent() {
+        let sent = [
+            json!({"path": "a.rs", "line": 4, "body": "**Leak**\nText"}),
+            json!({"path": "a.rs", "line": 40, "body": "**Leak**\nText"}),
+            json!({"path": "b.rs", "line": 1, "body": "**Race**\nText"}),
+        ];
+        // GitHub may list them in another order and trims the text.
+        let posted = [
+            json!({"id": 3, "path": "a.rs", "line": 40, "body": "**Leak**\nText\n"}),
+            json!({"id": 2, "path": "a.rs", "line": 4, "body": "**Leak**\nText"}),
+        ];
+        assert_eq!(posted_comment_ids(&sent, &posted), [Some(2), Some(3), None]);
+        // Without lines in the listing, equal comments pair up in order.
+        let unplaced = [
+            json!({"id": 5, "path": "a.rs", "body": "**Leak**\nText"}),
+            json!({"id": 6, "path": "a.rs", "body": "**Leak**\nText"}),
+        ];
+        assert_eq!(
+            posted_comment_ids(&sent, &unplaced),
+            [Some(5), Some(6), None]
+        );
+    }
+
+    #[test]
+    fn pending_thread_closures_survive_the_summary_round_trip() {
+        let mut state = previous_state();
+        state.pending_closures = vec![PendingClosure {
+            comment: 201,
+            note: String::new(),
+            replied: true,
+        }];
+        let mut summary = String::from("report");
+        state.append_to(&mut summary);
+        let restored = ReviewState::from_summary(&summary).unwrap();
+        assert_eq!(restored.pending_closures, state.pending_closures);
     }
 
     #[test]
