@@ -78,6 +78,10 @@ review:
       existing_code: code snippet      # optional
       improved_code: suggested fix     # optional, a proposal only - never applied
       confidence: 0-10                 # optional
+      previous_id: id                  # only when continuing a listed previous finding
+  resolved_findings:                   # only when previous findings are listed
+    - id: previous finding id
+      reason: one sentence
   security_concerns: string            # use \"No\" when there are none
   relevant_tests: \"Yes\" | \"No\"         # string
   todo_sections:                       # optional
@@ -123,7 +127,13 @@ pub async fn run_review(
     incremental_findings: &[String],
 ) -> Result<PrReview, String> {
     let prompt = review_prompt(pr, incremental_findings);
-    let session = handler.session_for_head(&pr.head_sha);
+    let session = handler.session_for_head(
+        "review",
+        &pr.url,
+        &pr.repo_full_name,
+        pr.number,
+        &pr.head_sha,
+    );
     let reply = handler
         .chat_completion(&prompt, &session, &pr.file_map)
         .map_err(|e| e.to_string())?;
@@ -136,7 +146,13 @@ pub async fn run_describe(
     pr: &PullRequest,
 ) -> Result<PrDescription, String> {
     let prompt = describe_prompt(pr);
-    let session = handler.session_for_head(&pr.head_sha);
+    let session = handler.session_for_head(
+        "describe",
+        &pr.url,
+        &pr.repo_full_name,
+        pr.number,
+        &pr.head_sha,
+    );
     let reply = handler
         .chat_completion(&prompt, &session, &pr.file_map)
         .map_err(|e| e.to_string())?;
@@ -150,7 +166,7 @@ pub async fn run_ask(
     pr: &PullRequest,
     question: &str,
 ) -> Result<String, String> {
-    let session = handler.session_for_ask(&pr.repo_full_name, pr.number);
+    let session = handler.session_for_ask(&pr.url, &pr.repo_full_name, pr.number);
     let prompt = format!(
         "PR title: {}\n\nAnswer the following question about this pull request. Read the working tree \
 with your tools as needed. Answer in Markdown.\n\nQuestion: {}",
@@ -223,7 +239,7 @@ mod tests {
     fn yaml_reply_parses_with_fence() {
         let text = "```yaml\nreview:\n  key_issues_to_review: []\n```";
         let answer: PrReview = parse_yaml_reply(text).unwrap();
-        assert!(answer.review.key_issues_to_review.is_empty());
+        assert_eq!(answer.review.key_issues_to_review, Some(Vec::new()));
     }
 
     #[test]

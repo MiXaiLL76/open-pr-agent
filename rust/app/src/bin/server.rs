@@ -13,9 +13,11 @@
 //!
 //! Run: `pr_agent_server` (PORT env, default 3000).
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::process::ExitCode;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::Router;
 use axum::extract::State;
@@ -191,6 +193,12 @@ fn hex(bytes: &[u8]) -> String {
 fn spawn_pipeline_run(command: &str, url: String) {
     let command = command.to_string();
     tokio::task::spawn_blocking(move || {
+        // Two events for one pull request must not review it at the same
+        // time: both would read the same published state and write over
+        // each other's summary. The later run starts after the earlier one
+        // and sees its result.
+        let lock = pull_request_lock(&url);
+        let _running = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let argv: Vec<OsString> = vec![
             "--pr_url".into(),
             url.clone().into(),
@@ -201,9 +209,31 @@ fn spawn_pipeline_run(command: &str, url: String) {
     });
 }
 
+/// The lock that serializes pipeline runs for one pull-request URL. Entries
+/// stay for the life of the process: one small allocation per pull request.
+fn pull_request_lock(url: &str) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .entry(url.to_owned())
+        .or_default()
+        .clone()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runs_for_one_pull_request_share_a_lock() {
+        let first = pull_request_lock("https://github.com/org/repo/pull/1");
+        let again = pull_request_lock("https://github.com/org/repo/pull/1");
+        let other = pull_request_lock("https://github.com/org/repo/pull/2");
+        assert!(Arc::ptr_eq(&first, &again));
+        assert!(!Arc::ptr_eq(&first, &other));
+    }
 
     #[test]
     fn signature_verification_is_exact() {

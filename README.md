@@ -25,7 +25,8 @@ open-pr-agent is the wrapper: it fetches the PR data, prepares a working copy fo
 the agent and publishes the result. The analysis itself is done by the
 opencode agent `pr-reviewer`, which is read-only: it cannot edit files or
 access the network. Pushing again to the same PR does not create duplicate
-reviews — the session is idempotent per head SHA.
+reviews: the summary is updated in place, and earlier findings are rechecked
+and closed only with a stated reason.
 
 ## Quick start on GitHub
 

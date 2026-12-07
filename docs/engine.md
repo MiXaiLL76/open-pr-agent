@@ -9,7 +9,7 @@ providers and auth live in the opencode configuration.
 ```
 opencode run --format json --archived \
              --agent pr-reviewer \
-             --session ses_pr_head-<head-sha> \
+             --session ses_pr_review-<host>_2F<owner>_2F<repo>-<n>-<head-sha> \
              <task prompt>
 ```
 
@@ -62,10 +62,23 @@ context.
 
 | Mode | Worktree |
 |---|---|
-| GitHub/GitLab review, describe, ask | every changed file fetched at head, written into a scratch git repo with one commit |
+| GitHub/GitLab review, describe, ask | the whole repository at the head commit, fetched with `git fetch --depth 1` into a scratch repo |
+| the same, when the fetch fails or `full_repository_checkout=false` | every changed file fetched at head through the API, written into a scratch git repo with one commit |
 | plain diff outside a checkout | the patch applied to a scratch git repo |
-| plain diff inside a checkout (CI action) | the checkout itself, untouched |
+| plain diff inside a checkout (CI action) | the checkout itself; the patch sits in it as `.pr-agent-review.diff` during the run |
 | doctor | a scratch repo for a one-shot ping |
+
+With the whole repository the agent can read the callers, types and tests of
+the changed code. Those files are context: the task tells the reviewer not to
+review them, and a finding that points at a file the pull request does not
+change is dropped before publication.
+
+The fetch uses the API token over HTTPS. The token is passed to that one git
+process through its environment, so it is neither in the process list nor in
+the worktree's `.git/config`, which the agent can read. A host that refuses a
+fetch by commit id is asked for the pull request ref instead, and a ref that
+has moved past the reviewed head is rejected. When the fetch fails, the run
+logs a warning and continues with the changed files only.
 
 Scratch paths are unique per call (pid + counter), so parallel runs — webhook
 requests, parallel contract cases — never share a directory.
@@ -73,19 +86,86 @@ requests, parallel contract cases — never share a directory.
 ## Review history
 
 Hosted reviews find the agent's latest summary by author and review marker.
-Each run gets that summary and, on GitHub, recent inline findings as context.
-On success the agent updates the same summary. GitHub skips posting an inline
-finding when an active bot comment already has the same file and headline.
+The summary stores the open findings, each with a stable id (`F1`, `F2`, ...).
+The next run lists them for the reviewer, which rechecks every one: a finding
+that still applies comes back with `previous_id`, one that no longer applies
+goes to `resolved_findings` with a reason. A finding the reviewer does not
+mention stays open; it closes only on an explicit verdict or when its file
+leaves the pull request. A finding the reviewer both restates and lists as
+resolved stays open. After a push the diff covers only the new commits,
+but the files of open findings are in the worktree too.
+
+A summary without stored findings is passed as text, with recent GitHub inline
+findings. On success the agent updates the same summary.
+
+GitHub skips posting an inline finding when a bot comment with the same file
+and headline still sits on the same line of the current diff. A comment that
+is outdated or sits on another line does not count: the finding gets a new
+comment and the old thread is closed as superseded. Only findings the reviewer
+reported in the current run are posted inline, and a finding published inline
+stays out of the summary on later runs.
+
+An inline finding is posted only where GitHub accepts a comment: both of its
+lines inside one hunk of the file's diff. A finding elsewhere stays in the
+summary, and a rejected review is logged with GitHub's reason.
+
+### What people say
+
+The reviewer also gets what people wrote, as data to check against the code:
+
+- comments on the pull request since the last review;
+- replies in the thread of an inline finding, attached to that finding.
+
+Only the pull request author and repository owners, members and collaborators
+are quoted on GitHub; GitLab quotes every non-system note. A comment that
+starts with `/` is a command and is left out.
+
+When a person resolves the thread of an inline finding, the finding closes
+without asking the reviewer. When the reviewer closes a finding that has an
+inline thread, open-pr-agent replies there with the reason and resolves the
+thread. Thread state comes from GitHub's GraphQL API; if that call fails the
+review runs without it.
+
+Each stored finding records the id of its inline comment, so two findings with
+the same headline in one file keep separate threads. A finding stored without
+that id is matched to a comment by headline only when exactly one comment
+fits; otherwise its thread is left alone. A reply or a resolution
+that GitHub does not accept is kept in the review state and finished by the
+next review, without repeating a reply that already went through.
+
+A review answer without the `key_issues_to_review` list rules on nothing: the
+previous findings stay open and its `resolved_findings` are ignored. An empty
+list is an answer, and resolutions next to it apply.
+
+A run on a head that already has a published review does nothing. Set
+`PR_REVIEWER__RECHECK_PUBLISHED_HEAD=true` for reviews a person asks for (the
+comment-command workflow does) to review that head again.
 
 ## Sessions
 
 | Command | Session id | Effect |
 |---|---|---|
-| review / describe / improve | `ses_pr_head-<head-sha>` | idempotent: re-running the same push replays the same session |
-| ask | `ses_pr-<owner>-<repo>-<n>` | dialogue history persists across questions on one PR |
+| review / improve | `ses_pr_review-<repository>-<n>-<head-sha>` | idempotent: re-running the same push of one PR replays the same session |
+| describe | `ses_pr_describe-<repository>-<n>-<head-sha>` | separate from the review of the same push |
+| requested recheck | the review id plus `-recheck-<unix-time>` | a second look at a published head starts a clean session |
+| ask | `ses_pr-<repository>-<n>` | dialogue history persists across questions on one PR |
 | plain diff | `ses_pr_head-<diff-digest>` | idempotent per patch content |
 
 Session ids must start with `ses_` (opencode validates the prefix).
+`<repository>` is `<host>/<owner>/<repo>`, where the host is the one in the
+configured base URL, in lower case and with its port. Every byte of it outside
+letters, digits and `-` is written as `_` plus its two hex digits, so `/` is
+`_2F` and `.` is `_2E`: `github.com/owner/repo` becomes
+`github_2Ecom_2Fowner_2Frepo`. The escape keeps different repositories apart:
+`a-b/c` and `a/b-c` are two sessions.
+
+The id names the host, the repository and the pull request because none of the
+rest is unique to one pull request. A branch with pull requests into two base
+branches has one head and two reviews, and a mirror on another host repeats
+the repository path, the number and the head.
+
+The webhook server runs one pipeline at a time per pull-request URL; events
+for different pull requests run in parallel.
 
 ## Model selection and engine config
 

@@ -23,13 +23,18 @@ have no effect.
 | Key | Default | Meaning |
 |---|---|---|
 | `user_token` | — | GitLab token; `GITLAB__USER_TOKEN` or `GITLAB_PERSONAL_ACCESS_TOKEN` |
-| `url` | `https://gitlab.com` | GitLab instance URL for the API |
+| `url` | `https://gitlab.com` | GitLab instance URL for the API. Merge request URLs on this host are accepted alongside `gitlab.com`. |
 
 ## `[pr_reviewer]` (review, improve)
 
 | Key | Default | Meaning |
 |---|---|---|
 | `inline_key_issues` | `false` | Keep findings in the summary. Set `PR_REVIEWER__INLINE_KEY_ISSUES=true` to post inline findings on GitHub. |
+| `full_repository_checkout` | `true` | Fetch the whole repository at the head for the agent's worktree. Needs HTTPS access to the git host with the API token; on failure, or when `false`, the worktree holds only the changed files. |
+| `recheck_published_head` | `false` | Review a head that already has a published review again. Set `PR_REVIEWER__RECHECK_PUBLISHED_HEAD=true` for reviews a person asks for; automatic runs on an unchanged head stay a no-op. |
+| `num_max_findings` | `6` | Most new findings one review reports. Findings carried over from the previous review do not count. |
+| `extra_instructions` | `""` | Operator text appended to the review task |
+| `require_score_review`, `require_todo_scan`, `require_can_be_split_review` | `false` | Ask the reviewer for `score`, `todo_sections`, `can_be_split` |
 | `enable_review_labels_effort` | `true` | Post the `Review effort N/5` label |
 | `enable_review_labels_security` | `true` | Post the security-concern label |
 | `require_security_review` | `true` | Only post the security label when a verdict exists |

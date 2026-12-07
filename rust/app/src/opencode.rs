@@ -145,21 +145,41 @@ impl OpenCodeHandler {
         }
     }
 
-    /// Stable session id for `/ask`: `ses_pr-<owner>-<repo>-<n>`, so the
-    /// dialogue history lives in the opencode session across runs. opencode
-    /// validates ids start with `ses_`.
-    pub fn session_for_ask(&self, repo_full_name: &str, pr_number: u64) -> String {
-        let repo = repo_full_name.replace('/', "-");
+    /// Stable session id for `/ask`: `ses_pr-<host>_2F<owner>_2F<repo>-<n>`,
+    /// so the dialogue history lives in the opencode session across runs.
+    /// opencode validates ids start with `ses_`. `host_url` is any URL on the
+    /// host the pull request lives on.
+    pub fn session_for_ask(&self, host_url: &str, repo_full_name: &str, pr_number: u64) -> String {
         format!(
             "ses_{}-{}-{}",
-            self.settings.ask_session_prefix, repo, pr_number
+            self.settings.ask_session_prefix,
+            session_repository(host_url, repo_full_name),
+            pr_number
         )
     }
 
-    /// Fresh session id for idempotent review/describe runs on the same head SHA:
-    /// re-running the same push replays the same session.
-    pub fn session_for_head(&self, head_sha: &str) -> String {
-        format!("ses_{}_head-{}", self.settings.ask_session_prefix, head_sha)
+    /// Session id for one review/describe run, scoped to the command, the
+    /// host, the repository, the pull request and the head SHA. A head SHA
+    /// alone is shared by every pull request opened from the same branch and
+    /// by review and describe on the same push, and a repository path and
+    /// number repeat across hosts (a mirror has them all); a shared session
+    /// carries one pull request's context into another's answer.
+    pub fn session_for_head(
+        &self,
+        command: &str,
+        host_url: &str,
+        repo_full_name: &str,
+        pr_number: u64,
+        head_sha: &str,
+    ) -> String {
+        format!(
+            "ses_{}_{}-{}-{}-{}",
+            self.settings.ask_session_prefix,
+            session_slug(command),
+            session_repository(host_url, repo_full_name),
+            pr_number,
+            session_slug(head_sha)
+        )
     }
 
     /// Materialize the PR head as a git worktree the agent reads: a temp repo
@@ -187,6 +207,79 @@ impl OpenCodeHandler {
                 .map_err(|e| OpenCodeError::runtime(format!("cannot write {path}: {e}")))?;
         }
         commit_worktree(&base, &format!("PR {pr_number} head {head_sha}"))?;
+        self.worktree_path = Some(base);
+        Ok(())
+    }
+
+    /// Materialize the whole repository at the PR head: fetch that one commit
+    /// from the host and check it out. The agent then reads callers, types
+    /// and tests the pull request does not touch.
+    ///
+    /// The credential travels in the environment of the one `git fetch`, so
+    /// it reaches neither the process list nor `.git/config`, which the agent
+    /// can read.
+    pub fn prepare_worktree_from_remote(
+        &mut self,
+        pr_number: u64,
+        head_sha: &str,
+        source: &RemoteSource,
+    ) -> Result<(), OpenCodeError> {
+        let base = worktree_dir(&format!(
+            "pr-{pr_number}-{}",
+            &head_sha[..head_sha.len().min(8)]
+        ));
+        init_worktree(&base)?;
+        let fetch = |target: &str| -> Result<(), String> {
+            let mut command = Command::new("git");
+            command
+                .current_dir(&base)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                // Give up on a stalled transfer instead of holding the run.
+                .args([
+                    "-c",
+                    "http.lowSpeedLimit=1000",
+                    "-c",
+                    "http.lowSpeedTime=60",
+                ])
+                .args(["fetch", "--quiet", "--depth", "1", "--no-tags"])
+                .arg(&source.url)
+                .arg(target);
+            if let Some(header) = &source.auth_header {
+                command
+                    .env("GIT_CONFIG_COUNT", "1")
+                    .env("GIT_CONFIG_KEY_0", "http.extraheader")
+                    .env("GIT_CONFIG_VALUE_0", header);
+            }
+            if std::env::var_os("GIT_SSL_CAINFO").is_none()
+                && let Some(bundle) =
+                    std::env::var_os("SSL_CERT_FILE").filter(|path| !path.is_empty())
+            {
+                command.env("GIT_SSL_CAINFO", bundle);
+            }
+            git_output(command).map(|_| ())
+        };
+        let result = (|| {
+            // A host that refuses a fetch by commit id still serves the pull
+            // request ref; the id check below rejects a ref that moved on.
+            if let Err(by_id) = fetch(head_sha) {
+                fetch(&source.head_ref).map_err(|by_ref| format!("{by_id}; {by_ref}"))?;
+            }
+            let mut resolve = Command::new("git");
+            resolve.current_dir(&base).args(["rev-parse", "FETCH_HEAD"]);
+            let fetched = git_output(resolve)?;
+            if fetched.trim() != head_sha {
+                return Err(format!(
+                    "the host served {} instead of {head_sha}",
+                    fetched.trim()
+                ));
+            }
+            run_git(&base, ["checkout", "--quiet", "--detach", "FETCH_HEAD"])
+                .map_err(|error| format!("git checkout failed: {error}"))
+        })();
+        if let Err(error) = result {
+            let _ = std::fs::remove_dir_all(&base);
+            return Err(OpenCodeError::runtime(error));
+        }
         self.worktree_path = Some(base);
         Ok(())
     }
@@ -458,6 +551,37 @@ impl OpenCodeHandler {
             Some(output) => parse_agent_events(&output.stdout, review_destination.is_none()),
         }
     }
+}
+
+/// The session id component that names one repository on one host:
+/// `<host>/<owner>/<repo>`, escaped. The host is the authority of `host_url`
+/// in lower case, with its port, so two hosts that serve the same repository
+/// path never share a session.
+fn session_repository(host_url: &str, repo_full_name: &str) -> String {
+    let address = host_url
+        .split_once("://")
+        .map_or(host_url, |(_, address)| address);
+    let host = address
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    session_slug(&format!("{host}/{repo_full_name}"))
+}
+
+/// Spell a session id component with letters, digits and `-`, escaping every
+/// other byte as `_XX`. Distinct inputs stay distinct: folding `/` into `-`
+/// gave `a-b/c` and `a/b-c` one session, and with it one conversation.
+fn session_slug(text: &str) -> String {
+    let mut slug = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || byte == b'-' {
+            slug.push(char::from(byte));
+        } else {
+            slug.push_str(&format!("_{byte:02X}"));
+        }
+    }
+    slug
 }
 
 /// The model+provider env the review carries, if any.
@@ -1099,6 +1223,30 @@ fn worktree_dir(tag: &str) -> PathBuf {
     base
 }
 
+/// Where the repository of a pull request can be fetched from.
+pub struct RemoteSource {
+    /// The clone URL of the repository.
+    pub url: String,
+    /// An `Authorization: ...` header for the fetch, when the host needs one.
+    pub auth_header: Option<String>,
+    /// The ref the host keeps at the pull request head.
+    pub head_ref: String,
+}
+
+/// Run a git command and return its stdout; a failure carries its stderr.
+fn git_output(mut command: Command) -> Result<String, String> {
+    let output = command
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("git failed to start: {error}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        Err(format!("git {}: {}", output.status, detail.trim()))
+    }
+}
+
 /// Init an empty git repo the agent can read.
 fn init_worktree(base: &Path) -> Result<(), OpenCodeError> {
     std::fs::create_dir_all(base)
@@ -1455,12 +1603,49 @@ esac
     #[test]
     fn ask_session_is_stable() {
         let handler = OpenCodeHandler::default();
+        let gh = "https://github.com";
+        let review = |host: &str, repo: &str, number: u64| {
+            handler.session_for_head("review", host, repo, number, "abc123")
+        };
         // opencode validates that session ids start with `ses_`.
         assert_eq!(
-            handler.session_for_ask("owner/repo", 54),
-            "ses_pr-owner-repo-54"
+            handler.session_for_ask(gh, "owner/repo", 54),
+            "ses_pr-github_2Ecom_2Fowner_2Frepo-54"
         );
-        assert_eq!(handler.session_for_head("abc123"), "ses_pr_head-abc123");
+        assert_eq!(
+            review(gh, "owner/repo", 54),
+            "ses_pr_review-github_2Ecom_2Fowner_2Frepo-54-abc123"
+        );
+        // Repositories whose names differ only in where the separator sits
+        // never share a session.
+        assert_ne!(review(gh, "a-b/c", 54), review(gh, "a/b-c", 54));
+        assert_ne!(review(gh, "a_2Fb/c", 54), review(gh, "a/b/c", 54));
+        assert_ne!(
+            handler.session_for_ask(gh, "a-b/c", 54),
+            handler.session_for_ask(gh, "a/b-c", 54)
+        );
+        // The same repository path, number and head on two hosts is two
+        // pull requests; one host is one host however its URL is spelled.
+        let gl = "https://gitlab.com";
+        assert_ne!(review(gh, "owner/repo", 54), review(gl, "owner/repo", 54));
+        assert_ne!(
+            handler.session_for_ask(gh, "owner/repo", 54),
+            handler.session_for_ask(gl, "owner/repo", 54)
+        );
+        assert_ne!(
+            review("http://git.local:8080", "owner/repo", 54),
+            review("http://git.local:9090", "owner/repo", 54)
+        );
+        assert_eq!(
+            review(gh, "owner/repo", 54),
+            review("https://GitHub.com/owner/repo/pull/54", "owner/repo", 54)
+        );
+        // Two pull requests on one head, or two commands, never share a session.
+        assert_ne!(review(gh, "owner/repo", 54), review(gh, "owner/repo", 55));
+        assert_ne!(
+            review(gh, "owner/repo", 54),
+            handler.session_for_head("describe", gh, "owner/repo", 54, "abc123")
+        );
     }
 
     #[test]

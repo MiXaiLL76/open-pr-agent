@@ -36,7 +36,7 @@ case "$*" in
         test -f src/calculator.py || exit 1
         ;;
     esac
-    text='{"review":{"estimated_effort_to_review_[1-5]":3,"risk_level":"medium","merge_recommendation":"needs_review","key_issues_to_review":[{"relevant_file":"src/calculator.py","issue_header":"Division without zero check","issue_content":"The divide method does not guard against a zero divisor.","start_line":12,"end_line":12,"existing_code":"return a / b","improved_code":"raise ValueError","confidence":8}],"security_concerns":"None identified","relevant_tests":"No"}}'
+    text='{"review":{"estimated_effort_to_review_[1-5]":3,"risk_level":"medium","merge_recommendation":"needs_review","key_issues_to_review":[{"relevant_file":"src/calculator.py","issue_header":"Division without zero check","issue_content":"The divide method does not guard against a zero divisor.","start_line":2,"end_line":2,"existing_code":"return a / b","improved_code":"raise ValueError","confidence":8}],"security_concerns":"None identified","relevant_tests":"No"}}'
     ;;
   *"Describe this pull request"*)
     text='{"type":["Enhancement"],"title":"Add calculator","description":"Adds a Calculator class.","pr_files":[{"filename":"src/calculator.py","changes_title":"Added calculator","changes_summary":"New Calculator class.","label":"Enhancement"}]}'
@@ -332,6 +332,8 @@ fn run(args: &[&str], envs: &[(&str, &str)], cwd: Option<&std::path::Path>) -> R
     cmd.args(args);
     // Most fixtures exercise the legacy text transport.
     cmd.env("PR_AGENT_REVIEW_MCP", "false");
+    // The stub API has no git endpoint to fetch a repository from.
+    cmd.env("PR_REVIEWER__FULL_REPOSITORY_CHECKOUT", "false");
     for var in [
         "GITHUB__USER_TOKEN",
         "PR_REVIEWER__INLINE_KEY_ISSUES",
@@ -504,7 +506,7 @@ fn rerun_updates_owned_summary_and_passes_previous_findings_to_engine() {
         }
         if method == "GET" && path.contains("/pulls/123/comments?") {
             return (200, serde_json::json!([
-                {"id":201,"user":{"login":"review-bot"},"path":"src/calculator.py","line":12,"body":"**Division without zero check**\nPrevious inline sentinel"}
+                {"id":201,"user":{"login":"review-bot"},"path":"src/calculator.py","line":2,"body":"**Division without zero check**\nPrevious inline sentinel"}
             ]).to_string());
         }
         github_respond(method, path, body)
@@ -638,12 +640,15 @@ set -e
 case "$*" in
   *"incremental review"*)
     grep -Fq '+delta-only' .pr-agent-review.diff
-    test ! -f src/untouched.py
+    # Every open finding is rechecked, so its file is readable even when the
+    # push did not touch it.
+    test -f src/untouched.py
     case "$*" in
-      *"Old touched issue"*) ;;
+      *"Old touched issue"*"Unchanged issue"*) ;;
       *) exit 1 ;;
     esac
-    text='{"review":{"key_issues_to_review":[{"relevant_file":"src/calculator.py","issue_header":"New issue","issue_content":"A regression.","start_line":1,"end_line":1}]}}'
+    # F1 gets an explicit verdict; F2 is not mentioned and must stay open.
+    text='{"review":{"key_issues_to_review":[{"relevant_file":"./src/calculator.py","issue_header":"New issue","issue_content":"A regression.","start_line":1,"end_line":1}],"resolved_findings":[{"id":"F1","reason":"Fixed by the new guard."}]}}'
     ;;
   *)
     grep -Fq 'diff --git' .pr-agent-review.diff
@@ -699,12 +704,39 @@ printf '{"type":"text","part":{"type":"text","text":"%s"}}\n' "$escaped"
         assert!(visible.contains("**New** · `src/calculator.py` · New issue"));
         assert!(!visible.contains("Old touched issue"));
         let (folded, _) = folded.split_once("</details>").unwrap();
-        assert!(folded.contains("**Resolved** · `src/calculator.py` · Old touched issue"));
+        assert!(folded.contains(
+            "**Resolved** · `src/calculator.py` · Old touched issue — Fixed by the new guard."
+        ));
     }
 
     let same = review();
     assert_eq!(same.code, 0, "{}{}", same.stdout, same.stderr);
     assert!(same.stdout.contains("already has a published review"));
+
+    // A requested recheck reviews the published head again and keeps the
+    // findings the reviewer did not rule on.
+    let recheck = run(
+        &["--pr_url", "https://github.com/org/repo/pull/123", "review"],
+        &[
+            ("GITHUB__BASE_URL", &base_url),
+            ("GITHUB__USER_TOKEN", "stub-token"),
+            ("GITHUB__AGENT_LOGIN", "review-bot"),
+            ("OPENCODE__BINARY", engine.to_str().unwrap()),
+            ("PR_REVIEWER__RECHECK_PUBLISHED_HEAD", "true"),
+        ],
+        None,
+    );
+    assert_eq!(recheck.code, 0, "{}{}", recheck.stdout, recheck.stderr);
+    assert!(!recheck.stdout.contains("already has a published review"));
+    {
+        let summary = summary.lock().unwrap();
+        let (report, changes) = summary.split_once("Changes since last review").unwrap();
+        assert!(report.contains("Old touched issue"));
+        assert!(report.contains("Unchanged issue"));
+        assert!(report.contains("New issue"));
+        assert!(changes.contains("**New** · `src/calculator.py` · Old touched issue"));
+        assert!(!changes.contains("Resolved findings"));
+    }
 
     run_number.store(2, Ordering::SeqCst);
     let rewritten = review();
@@ -1287,4 +1319,395 @@ fn review_does_not_publish_text_without_mcp_submission() {
     assert!(out.stdout.contains("did not start the review MCP server"));
     assert!(!requested(&log, "POST", "pulls/123/reviews"));
     assert!(!requested(&log, "POST", "issues/123/comments"));
+}
+
+#[test]
+fn closed_finding_gets_a_thread_reply_and_the_reviewer_sees_people_replies() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    const BEFORE: &str = "5555555555555555555555555555555555555555";
+    const AFTER: &str = "6666666666666666666666666666666666666666";
+    let state = URL_SAFE_NO_PAD.encode(
+        serde_json::json!({"head": BEFORE, "next_id": 2, "findings": [{
+            "id": "F1", "relevant_file": "src/calculator.py",
+            "issue_header": "Division without zero check", "issue_content": "No guard.",
+            "start_line": 2, "end_line": 2, "published_inline": true
+        }]})
+        .to_string(),
+    );
+    let (port, log) = spawn_server(Arc::new(move |method, path, body| {
+        if method == "GET" && path == "/repos/org/repo/pulls/123" {
+            return (200, GH_PR.replace("abc123", AFTER));
+        }
+        if method == "GET" && path.contains(&format!("/compare/{BEFORE}...{AFTER}")) {
+            return (200, serde_json::json!({
+                "merge_base_commit": {"sha": BEFORE},
+                "files": [{
+                    "filename": "src/calculator.py", "status": "modified",
+                    "additions": 1, "deletions": 1, "changes": 2,
+                    "contents_url": "https://api.github.com/repos/org/repo/contents/src/calculator.py",
+                    "patch": "@@ -1 +1 @@\n-before\n+delta-only"
+                }]
+            }).to_string());
+        }
+        if method == "GET" && path.contains("/issues/123/comments?") {
+            let summary = format!(
+                "## PR Reviewer Guide 🔍\n\n<!-- pr-agent:review:full -->\n\nreport\n\n<!-- pr-agent:review:state:v1:{state} -->"
+            );
+            return (
+                200,
+                serde_json::json!([
+                    {"id":101,"user":{"login":"review-bot"},"body":summary}
+                ])
+                .to_string(),
+            );
+        }
+        if method == "GET" && path.contains("/pulls/123/comments?") {
+            return (200, serde_json::json!([
+                {"id":201,"user":{"login":"review-bot"},"path":"src/calculator.py","line":2,
+                 "body":"**Division without zero check**\nNo guard."},
+                {"id":202,"user":{"login":"dev"},"author_association":"MEMBER","in_reply_to_id":201,
+                 "path":"src/calculator.py","body":"Reply sentinel: guarded in the caller"},
+                {"id":203,"user":{"login":"stranger"},"author_association":"NONE","in_reply_to_id":201,
+                 "path":"src/calculator.py","body":"Untrusted sentinel"}
+            ]).to_string());
+        }
+        if method == "POST" && path == "/graphql" {
+            let reply = if body.contains("resolveReviewThread") {
+                serde_json::json!({"data": {"resolveReviewThread": {"thread": {"id": "T1"}}}})
+            } else {
+                serde_json::json!({"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [{
+                    "id": "T1", "isResolved": false, "resolvedBy": null,
+                    "comments": {"nodes": [{"databaseId": 201}]}
+                }]}}}}})
+            };
+            return (200, reply.to_string());
+        }
+        if method == "POST" && path == "/repos/org/repo/pulls/123/comments/201/replies" {
+            return (201, "{}".into());
+        }
+        github_respond(method, path, body)
+    }));
+    let engine = engine_stub("thread-reply");
+    std::fs::write(
+        &engine,
+        r#"#!/bin/sh
+case "$*" in *"Reply sentinel"*) ;; *) echo 'the reply did not reach the prompt' >&2; exit 1 ;; esac
+case "$*" in *"Untrusted sentinel"*) echo 'an untrusted reply reached the prompt' >&2; exit 1 ;; esac
+text='{"review":{"key_issues_to_review":[],"resolved_findings":[{"id":"F1","reason":"Guard added."}]}}'
+escaped=$(printf '%s' "$text" | sed 's/\\/\\\\/g; s/"/\\"/g')
+printf '{"type":"text","part":{"type":"text","text":"%s"}}\n' "$escaped"
+"#,
+    )
+    .unwrap();
+    let out = run(
+        &["--pr_url", "https://github.com/org/repo/pull/123", "review"],
+        &[
+            ("GITHUB__USER_TOKEN", "stub-token"),
+            ("GITHUB__BASE_URL", &format!("http://127.0.0.1:{port}")),
+            ("GITHUB__AGENT_LOGIN", "review-bot"),
+            ("OPENCODE__BINARY", engine.to_str().unwrap()),
+        ],
+        None,
+    );
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let log = log.lock().unwrap();
+    assert!(log.iter().any(|(method, path, body)| {
+        method == "POST"
+            && path == "/repos/org/repo/pulls/123/comments/201/replies"
+            && body.contains("Resolved as of `6666666`. Guard added.")
+    }));
+    assert!(log.iter().any(|(method, path, body)| {
+        method == "POST" && path == "/graphql" && body.contains("resolveReviewThread")
+    }));
+    assert!(log.iter().any(|(method, path, body)| {
+        method == "PATCH"
+            && path == "/repos/org/repo/issues/comments/101"
+            && body.contains("Resolved findings (1)")
+    }));
+}
+
+/// Re-review a pull request whose bot comment 201 opened thread T1, starting
+/// from `state` (its head is filled in) and with the engine answering
+/// `answer`. GitHub answers the thread reply with `reply_status`. Returns the
+/// run, the requests it made and the review state it published.
+fn rereview_with_thread(
+    test: &str,
+    mut state: serde_json::Value,
+    answer: &str,
+    reply_status: u16,
+) -> (Run, Vec<Request>, serde_json::Value) {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    const BEFORE: &str = "5555555555555555555555555555555555555555";
+    const AFTER: &str = "6666666666666666666666666666666666666666";
+    state["head"] = BEFORE.into();
+    let state = URL_SAFE_NO_PAD.encode(state.to_string());
+    let (port, log) = spawn_server(Arc::new(move |method, path, body| {
+        if method == "GET" && path == "/repos/org/repo/pulls/123" {
+            return (200, GH_PR.replace("abc123", AFTER));
+        }
+        if method == "GET" && path.contains(&format!("/compare/{BEFORE}...{AFTER}")) {
+            return (200, serde_json::json!({
+                "merge_base_commit": {"sha": BEFORE},
+                "files": [{
+                    "filename": "src/calculator.py", "status": "modified",
+                    "additions": 1, "deletions": 1, "changes": 2,
+                    "contents_url": "https://api.github.com/repos/org/repo/contents/src/calculator.py",
+                    "patch": "@@ -1 +1 @@\n-before\n+delta-only"
+                }]
+            }).to_string());
+        }
+        if method == "GET" && path.contains("/issues/123/comments?") {
+            let summary = format!(
+                "## PR Reviewer Guide 🔍\n\n<!-- pr-agent:review:full -->\n\nreport\n\n<!-- pr-agent:review:state:v1:{state} -->"
+            );
+            return (
+                200,
+                serde_json::json!([{"id":101,"user":{"login":"review-bot"},"body":summary}])
+                    .to_string(),
+            );
+        }
+        if method == "GET" && path.contains("/pulls/123/comments?") {
+            return (
+                200,
+                serde_json::json!([
+                    {"id":201,"user":{"login":"review-bot"},"path":"src/calculator.py","line":2,
+                     "body":"**Division without zero check**\nNo guard."}
+                ])
+                .to_string(),
+            );
+        }
+        if method == "POST" && path == "/graphql" {
+            let reply = if body.contains("resolveReviewThread") {
+                serde_json::json!({"data": {"resolveReviewThread": {"thread": {"id": "T1"}}}})
+            } else {
+                serde_json::json!({"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [{
+                    "id": "T1", "isResolved": false, "resolvedBy": null,
+                    "comments": {"nodes": [{"databaseId": 201}]}
+                }]}}}}})
+            };
+            return (200, reply.to_string());
+        }
+        if method == "POST" && path == "/repos/org/repo/pulls/123/comments/201/replies" {
+            return (reply_status, r#"{"message":"stub reply"}"#.into());
+        }
+        github_respond(method, path, body)
+    }));
+    let engine = engine_stub(test);
+    std::fs::write(
+        &engine,
+        format!(
+            r#"#!/bin/sh
+text='{answer}'
+escaped=$(printf '%s' "$text" | sed 's/\\/\\\\/g; s/"/\\"/g')
+printf '{{"type":"text","part":{{"type":"text","text":"%s"}}}}\n' "$escaped"
+"#
+        ),
+    )
+    .unwrap();
+    let out = run(
+        &["--pr_url", "https://github.com/org/repo/pull/123", "review"],
+        &[
+            ("GITHUB__USER_TOKEN", "stub-token"),
+            ("GITHUB__BASE_URL", &format!("http://127.0.0.1:{port}")),
+            ("GITHUB__AGENT_LOGIN", "review-bot"),
+            ("OPENCODE__BINARY", engine.to_str().unwrap()),
+        ],
+        None,
+    );
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let requests = log.lock().unwrap().clone();
+    let summary = requests
+        .iter()
+        .rev()
+        .find(|(method, path, _)| {
+            method == "PATCH" && path == "/repos/org/repo/issues/comments/101"
+        })
+        .map(|(_, _, body)| serde_json::from_str::<serde_json::Value>(body).unwrap())
+        .expect("the summary is updated");
+    let encoded = summary["body"]
+        .as_str()
+        .unwrap()
+        .rsplit_once("<!-- pr-agent:review:state:v1:")
+        .and_then(|(_, state)| state.trim_end().strip_suffix(" -->"))
+        .expect("the summary carries the review state");
+    let published = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).unwrap()).unwrap();
+    (out, requests, published)
+}
+
+const THREAD_REPLY: &str = "/repos/org/repo/pulls/123/comments/201/replies";
+
+fn stored_inline_finding() -> serde_json::Value {
+    serde_json::json!({"next_id": 2, "findings": [{
+        "id": "F1", "relevant_file": "src/calculator.py",
+        "issue_header": "Division without zero check", "issue_content": "No guard.",
+        "start_line": 2, "end_line": 2, "published_inline": true
+    }]})
+}
+
+#[test]
+fn a_failed_thread_closure_is_kept_for_the_next_review() {
+    let (_, requests, published) = rereview_with_thread(
+        "thread-closure-fails",
+        stored_inline_finding(),
+        r#"{"review":{"key_issues_to_review":[],"resolved_findings":[{"id":"F1","reason":"Guard added."}]}}"#,
+        403,
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|(method, path, _)| method == "POST" && path == THREAD_REPLY)
+    );
+    // The thread is not resolved before it says why.
+    assert!(
+        !requests
+            .iter()
+            .any(|(_, _, body)| body.contains("resolveReviewThread"))
+    );
+    // The finding is gone from the state; its open thread is not.
+    assert_eq!(published["findings"], serde_json::json!([]));
+    assert_eq!(
+        published["pending_closures"],
+        serde_json::json!([{
+            "comment": 201,
+            "note": "Resolved as of `6666666`. Guard added.",
+            "replied": false
+        }])
+    );
+}
+
+#[test]
+fn a_pending_thread_closure_is_finished_without_a_second_reply() {
+    let (_, requests, published) = rereview_with_thread(
+        "thread-closure-retry",
+        serde_json::json!({"next_id": 2, "findings": [], "pending_closures": [
+            {"comment": 201, "note": "", "replied": true}
+        ]}),
+        r#"{"review":{"key_issues_to_review":[]}}"#,
+        201,
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|(_, _, body)| body.contains("resolveReviewThread"))
+    );
+    assert!(!requests.iter().any(|(_, path, _)| path == THREAD_REPLY));
+    assert!(published.get("pending_closures").is_none());
+}
+
+#[test]
+fn an_answer_without_a_findings_list_closes_nothing() {
+    let (out, requests, published) = rereview_with_thread(
+        "review-without-list",
+        stored_inline_finding(),
+        r#"{"review":{"resolved_findings":[{"id":"F1","reason":"Guard added."}]}}"#,
+        201,
+    );
+    assert!(
+        format!("{}{}", out.stdout, out.stderr).contains("rules on nothing"),
+        "{}{}",
+        out.stdout,
+        out.stderr
+    );
+    assert!(!requests.iter().any(|(_, path, _)| path == THREAD_REPLY));
+    assert!(
+        !requests
+            .iter()
+            .any(|(_, _, body)| body.contains("resolveReviewThread"))
+    );
+    assert_eq!(published["findings"][0]["id"], "F1");
+    // The stored finding now names its comment by id.
+    assert_eq!(published["findings"][0]["published_inline_comment"], 201);
+    assert!(published.get("pending_closures").is_none());
+}
+
+#[test]
+fn review_reads_the_whole_repository_and_keeps_findings_to_the_change() {
+    // The "host": a local repository whose head holds a changed file and one
+    // the pull request leaves alone.
+    let temp = tempfile::tempdir().unwrap();
+    let origin = temp.path().join("repo.git");
+    std::fs::create_dir_all(origin.join("src")).unwrap();
+    std::fs::write(origin.join("src/calculator.py"), FILE_CONTENT).unwrap();
+    std::fs::write(origin.join("README.md"), "context only\n").unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&origin)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    git(&["init", "--quiet"]);
+    git(&["add", "-A"]);
+    git(&[
+        "-c",
+        "user.email=test@localhost",
+        "-c",
+        "user.name=test",
+        "commit",
+        "--quiet",
+        "-m",
+        "head",
+    ]);
+    git(&["update-ref", "refs/pull/123/head", "HEAD"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    let pull = GH_PR.replace("abc123", &head).replace(
+        "https://github.com/org/repo/pull/123",
+        &format!("file://{}/pull/123", origin.with_extension("").display()),
+    );
+    let (port, log) = spawn_server(Arc::new(move |method, path, body| {
+        if method == "GET" && path == "/repos/org/repo/pulls/123" {
+            return (200, pull.clone());
+        }
+        github_respond(method, path, body)
+    }));
+
+    let engine = engine_stub("full-checkout");
+    std::fs::write(
+        &engine,
+        r#"#!/bin/sh
+case "$*" in *"whole repository"*) ;; *) echo 'the task does not announce the full tree' >&2; exit 1 ;; esac
+test -f README.md || { echo 'the worktree lacks the unchanged file' >&2; exit 1; }
+test -f src/calculator.py || { echo 'the worktree lacks the changed file' >&2; exit 1; }
+grep -Fq '+    return a / b' .pr-agent-review.diff || { echo 'the diff is missing' >&2; exit 1; }
+text='{"review":{"key_issues_to_review":[{"relevant_file":"src/calculator.py","issue_header":"Division without zero check","issue_content":"No guard.","start_line":2,"end_line":2},{"relevant_file":"README.md","issue_header":"Readme finding","issue_content":"Not part of the change.","start_line":1,"end_line":1}]}}'
+escaped=$(printf '%s' "$text" | sed 's/\\/\\\\/g; s/"/\\"/g')
+printf '{"type":"text","part":{"type":"text","text":"%s"}}\n' "$escaped"
+"#,
+    )
+    .unwrap();
+    let out = run(
+        &["--pr_url", "https://github.com/org/repo/pull/123", "review"],
+        &[
+            ("GITHUB__USER_TOKEN", "stub-token"),
+            ("GITHUB__BASE_URL", &format!("http://127.0.0.1:{port}")),
+            ("GITHUB__AGENT_LOGIN", "review-bot"),
+            ("OPENCODE__BINARY", engine.to_str().unwrap()),
+            ("PR_REVIEWER__FULL_REPOSITORY_CHECKOUT", "true"),
+        ],
+        None,
+    );
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert!(out.stdout.contains("Fetching the repository at"));
+    assert!(
+        out.stdout
+            .contains("Dropped 1 finding(s) in files the pull request does not change")
+    );
+    // The checkout replaces the per-file content requests.
+    assert!(!requested(&log, "GET", "/contents/"));
+    let log = log.lock().unwrap();
+    let summary = log
+        .iter()
+        .find(|(method, path, _)| method == "POST" && path == "/repos/org/repo/issues/123/comments")
+        .map(|(_, _, body)| body.as_str())
+        .expect("a published summary");
+    assert!(summary.contains("Division without zero check"));
+    assert!(!summary.contains("Readme finding"));
 }

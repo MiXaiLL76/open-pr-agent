@@ -25,8 +25,9 @@ Works with GitHub, GitLab, local git repositories and plain diff files.
 3. **Review** — `opencode run` executes the `pr-reviewer` agent (read-only).
 4. **Publish** — the summary, inline findings and labels are posted back.
 
-Re-running on the same head SHA reuses the session, so a new push does not
-duplicate the review.
+A new push updates the same summary instead of adding another review. The
+reviewer rechecks the findings of the previous run and closes one only with a
+stated reason.
 
 ## Quick start
 
