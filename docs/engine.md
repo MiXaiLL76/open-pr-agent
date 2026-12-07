@@ -62,10 +62,23 @@ context.
 
 | Mode | Worktree |
 |---|---|
-| GitHub/GitLab review, describe, ask | every changed file fetched at head, written into a scratch git repo with one commit |
+| GitHub/GitLab review, describe, ask | the whole repository at the head commit, fetched with `git fetch --depth 1` into a scratch repo |
+| the same, when the fetch fails or `full_repository_checkout=false` | every changed file fetched at head through the API, written into a scratch git repo with one commit |
 | plain diff outside a checkout | the patch applied to a scratch git repo |
 | plain diff inside a checkout (CI action) | the checkout itself; the patch sits in it as `.pr-agent-review.diff` during the run |
 | doctor | a scratch repo for a one-shot ping |
+
+With the whole repository the agent can read the callers, types and tests of
+the changed code. Those files are context: the task tells the reviewer not to
+review them, and a finding that points at a file the pull request does not
+change is dropped before publication.
+
+The fetch uses the API token over HTTPS. The token is passed to that one git
+process through its environment, so it is neither in the process list nor in
+the worktree's `.git/config`, which the agent can read. A host that refuses a
+fetch by commit id is asked for the pull request ref instead, and a ref that
+has moved past the reviewed head is rejected. When the fetch fails, the run
+logs a warning and continues with the changed files only.
 
 Scratch paths are unique per call (pid + counter), so parallel runs — webhook
 requests, parallel contract cases — never share a directory.

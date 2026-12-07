@@ -30,6 +30,7 @@ have no effect.
 | Key | Default | Meaning |
 |---|---|---|
 | `inline_key_issues` | `false` | Keep findings in the summary. Set `PR_REVIEWER__INLINE_KEY_ISSUES=true` to post inline findings on GitHub. |
+| `full_repository_checkout` | `true` | Fetch the whole repository at the head for the agent's worktree. Needs HTTPS access to the git host with the API token; on failure, or when `false`, the worktree holds only the changed files. |
 | `recheck_published_head` | `false` | Review a head that already has a published review again. Set `PR_REVIEWER__RECHECK_PUBLISHED_HEAD=true` for reviews a person asks for; automatic runs on an unchanged head stay a no-op. |
 | `num_max_findings` | `6` | Most new findings one review reports. Findings carried over from the previous review do not count. |
 | `extra_instructions` | `""` | Operator text appended to the review task |

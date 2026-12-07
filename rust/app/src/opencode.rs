@@ -207,6 +207,79 @@ impl OpenCodeHandler {
         Ok(())
     }
 
+    /// Materialize the whole repository at the PR head: fetch that one commit
+    /// from the host and check it out. The agent then reads callers, types
+    /// and tests the pull request does not touch.
+    ///
+    /// The credential travels in the environment of the one `git fetch`, so
+    /// it reaches neither the process list nor `.git/config`, which the agent
+    /// can read.
+    pub fn prepare_worktree_from_remote(
+        &mut self,
+        pr_number: u64,
+        head_sha: &str,
+        source: &RemoteSource,
+    ) -> Result<(), OpenCodeError> {
+        let base = worktree_dir(&format!(
+            "pr-{pr_number}-{}",
+            &head_sha[..head_sha.len().min(8)]
+        ));
+        init_worktree(&base)?;
+        let fetch = |target: &str| -> Result<(), String> {
+            let mut command = Command::new("git");
+            command
+                .current_dir(&base)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                // Give up on a stalled transfer instead of holding the run.
+                .args([
+                    "-c",
+                    "http.lowSpeedLimit=1000",
+                    "-c",
+                    "http.lowSpeedTime=60",
+                ])
+                .args(["fetch", "--quiet", "--depth", "1", "--no-tags"])
+                .arg(&source.url)
+                .arg(target);
+            if let Some(header) = &source.auth_header {
+                command
+                    .env("GIT_CONFIG_COUNT", "1")
+                    .env("GIT_CONFIG_KEY_0", "http.extraheader")
+                    .env("GIT_CONFIG_VALUE_0", header);
+            }
+            if std::env::var_os("GIT_SSL_CAINFO").is_none()
+                && let Some(bundle) =
+                    std::env::var_os("SSL_CERT_FILE").filter(|path| !path.is_empty())
+            {
+                command.env("GIT_SSL_CAINFO", bundle);
+            }
+            git_output(command).map(|_| ())
+        };
+        let result = (|| {
+            // A host that refuses a fetch by commit id still serves the pull
+            // request ref; the id check below rejects a ref that moved on.
+            if let Err(by_id) = fetch(head_sha) {
+                fetch(&source.head_ref).map_err(|by_ref| format!("{by_id}; {by_ref}"))?;
+            }
+            let mut resolve = Command::new("git");
+            resolve.current_dir(&base).args(["rev-parse", "FETCH_HEAD"]);
+            let fetched = git_output(resolve)?;
+            if fetched.trim() != head_sha {
+                return Err(format!(
+                    "the host served {} instead of {head_sha}",
+                    fetched.trim()
+                ));
+            }
+            run_git(&base, ["checkout", "--quiet", "--detach", "FETCH_HEAD"])
+                .map_err(|error| format!("git checkout failed: {error}"))
+        })();
+        if let Err(error) = result {
+            let _ = std::fs::remove_dir_all(&base);
+            return Err(OpenCodeError::runtime(error));
+        }
+        self.worktree_path = Some(base);
+        Ok(())
+    }
+
     /// Keep the provider diff next to the changed files without overwriting
     /// a file from the PR with the same name.
     pub fn write_review_diff(&self, diff: &str) -> Result<String, OpenCodeError> {
@@ -1126,6 +1199,30 @@ fn worktree_dir(tag: &str) -> PathBuf {
     let base = std::env::temp_dir().join("pr-agent-worktrees").join(unique);
     let _ = std::fs::remove_dir_all(&base);
     base
+}
+
+/// Where the repository of a pull request can be fetched from.
+pub struct RemoteSource {
+    /// The clone URL of the repository.
+    pub url: String,
+    /// An `Authorization: ...` header for the fetch, when the host needs one.
+    pub auth_header: Option<String>,
+    /// The ref the host keeps at the pull request head.
+    pub head_ref: String,
+}
+
+/// Run a git command and return its stdout; a failure carries its stderr.
+fn git_output(mut command: Command) -> Result<String, String> {
+    let output = command
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("git failed to start: {error}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        Err(format!("git {}: {}", output.status, detail.trim()))
+    }
 }
 
 /// Init an empty git repo the agent can read.

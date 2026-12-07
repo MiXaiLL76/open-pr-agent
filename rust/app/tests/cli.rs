@@ -332,6 +332,8 @@ fn run(args: &[&str], envs: &[(&str, &str)], cwd: Option<&std::path::Path>) -> R
     cmd.args(args);
     // Most fixtures exercise the legacy text transport.
     cmd.env("PR_AGENT_REVIEW_MCP", "false");
+    // The stub API has no git endpoint to fetch a repository from.
+    cmd.env("PR_REVIEWER__FULL_REPOSITORY_CHECKOUT", "false");
     for var in [
         "GITHUB__USER_TOKEN",
         "PR_REVIEWER__INLINE_KEY_ISSUES",
@@ -1423,4 +1425,94 @@ printf '{"type":"text","part":{"type":"text","text":"%s"}}\n' "$escaped"
             && path == "/repos/org/repo/issues/comments/101"
             && body.contains("Resolved findings (1)")
     }));
+}
+
+#[test]
+fn review_reads_the_whole_repository_and_keeps_findings_to_the_change() {
+    // The "host": a local repository whose head holds a changed file and one
+    // the pull request leaves alone.
+    let temp = tempfile::tempdir().unwrap();
+    let origin = temp.path().join("repo.git");
+    std::fs::create_dir_all(origin.join("src")).unwrap();
+    std::fs::write(origin.join("src/calculator.py"), FILE_CONTENT).unwrap();
+    std::fs::write(origin.join("README.md"), "context only\n").unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&origin)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    git(&["init", "--quiet"]);
+    git(&["add", "-A"]);
+    git(&[
+        "-c",
+        "user.email=test@localhost",
+        "-c",
+        "user.name=test",
+        "commit",
+        "--quiet",
+        "-m",
+        "head",
+    ]);
+    git(&["update-ref", "refs/pull/123/head", "HEAD"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    let pull = GH_PR.replace("abc123", &head).replace(
+        "https://github.com/org/repo/pull/123",
+        &format!("file://{}/pull/123", origin.with_extension("").display()),
+    );
+    let (port, log) = spawn_server(Arc::new(move |method, path, body| {
+        if method == "GET" && path == "/repos/org/repo/pulls/123" {
+            return (200, pull.clone());
+        }
+        github_respond(method, path, body)
+    }));
+
+    let engine = engine_stub("full-checkout");
+    std::fs::write(
+        &engine,
+        r#"#!/bin/sh
+case "$*" in *"whole repository"*) ;; *) echo 'the task does not announce the full tree' >&2; exit 1 ;; esac
+test -f README.md || { echo 'the worktree lacks the unchanged file' >&2; exit 1; }
+test -f src/calculator.py || { echo 'the worktree lacks the changed file' >&2; exit 1; }
+grep -Fq '+    return a / b' .pr-agent-review.diff || { echo 'the diff is missing' >&2; exit 1; }
+text='{"review":{"key_issues_to_review":[{"relevant_file":"src/calculator.py","issue_header":"Division without zero check","issue_content":"No guard.","start_line":2,"end_line":2},{"relevant_file":"README.md","issue_header":"Readme finding","issue_content":"Not part of the change.","start_line":1,"end_line":1}]}}'
+escaped=$(printf '%s' "$text" | sed 's/\\/\\\\/g; s/"/\\"/g')
+printf '{"type":"text","part":{"type":"text","text":"%s"}}\n' "$escaped"
+"#,
+    )
+    .unwrap();
+    let out = run(
+        &["--pr_url", "https://github.com/org/repo/pull/123", "review"],
+        &[
+            ("GITHUB__USER_TOKEN", "stub-token"),
+            ("GITHUB__BASE_URL", &format!("http://127.0.0.1:{port}")),
+            ("GITHUB__AGENT_LOGIN", "review-bot"),
+            ("OPENCODE__BINARY", engine.to_str().unwrap()),
+            ("PR_REVIEWER__FULL_REPOSITORY_CHECKOUT", "true"),
+        ],
+        None,
+    );
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert!(out.stdout.contains("Fetching the repository at"));
+    assert!(
+        out.stdout
+            .contains("Dropped 1 finding(s) in files the pull request does not change")
+    );
+    // The checkout replaces the per-file content requests.
+    assert!(!requested(&log, "GET", "/contents/"));
+    let log = log.lock().unwrap();
+    let summary = log
+        .iter()
+        .find(|(method, path, _)| method == "POST" && path == "/repos/org/repo/issues/123/comments")
+        .map(|(_, _, body)| body.as_str())
+        .expect("a published summary");
+    assert!(summary.contains("Division without zero check"));
+    assert!(!summary.contains("Readme finding"));
 }

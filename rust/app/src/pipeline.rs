@@ -1415,6 +1415,147 @@ fn run_command(
     }
 }
 
+/// Keep the findings that point at a file the pull request changes. With the
+/// whole repository in the worktree the reviewer can read any file, and a
+/// finding about one the pull request leaves alone is not about this change.
+fn findings_in_changed_files(issues: Vec<Yaml>, files: &[DiffFile]) -> Vec<Yaml> {
+    let total = issues.len();
+    let kept: Vec<Yaml> = issues
+        .into_iter()
+        .filter(|issue| {
+            let path = issue["relevant_file"].as_str().unwrap_or_default();
+            path.is_empty() || files.iter().any(|file| file.filename == path)
+        })
+        .collect();
+    if kept.len() != total {
+        info(
+            &Loc {
+                module: "pipeline",
+                func: "review_scope",
+            },
+            &format!(
+                "Dropped {} finding(s) in files the pull request does not change",
+                total - kept.len()
+            ),
+        );
+    }
+    kept
+}
+
+/// Where the repository at the pull request head can be fetched from, when
+/// the full checkout is enabled and the head is a commit id.
+fn remote_source(
+    client: &HostClient,
+    ctx: &PrContext,
+    settings: &Settings,
+) -> Option<crate::opencode::RemoteSource> {
+    use base64::engine::general_purpose::STANDARD;
+
+    if !settings
+        .bool("pr_reviewer", "full_repository_checkout")
+        .unwrap_or(true)
+        || !valid_review_head(&ctx.head_sha)
+    {
+        return None;
+    }
+    let (base, user, token, head_ref) = match client {
+        HostClient::GitHub(_) => (
+            ctx.html_url.rsplit_once("/pull/")?.0,
+            "x-access-token",
+            settings.str("github", "user_token")?,
+            format!("refs/pull/{}/head", ctx.number),
+        ),
+        HostClient::GitLab(_) => (
+            ctx.html_url
+                .rsplit_once("/-/merge_requests/")
+                .or_else(|| ctx.html_url.rsplit_once("/merge_requests/"))?
+                .0,
+            "oauth2",
+            settings
+                .str("gitlab", "user_token")
+                .or_else(|| std::env::var("GITLAB_PERSONAL_ACCESS_TOKEN").ok())?,
+            format!("refs/merge-requests/{}/head", ctx.number),
+        ),
+    };
+    // The token goes out over TLS only.
+    let auth_header = base.starts_with("https://").then(|| {
+        format!(
+            "Authorization: Basic {}",
+            STANDARD.encode(format!("{user}:{token}"))
+        )
+    });
+    Some(crate::opencode::RemoteSource {
+        url: format!("{base}.git"),
+        auth_header,
+        head_ref,
+    })
+}
+
+/// Prepare the worktree the agent reads: the whole repository at the head
+/// when it can be fetched, otherwise the given files at their head content.
+/// Returns whether the worktree is the whole repository.
+fn prepare_hosted_worktree(
+    handler: &mut OpenCodeHandler,
+    client: &HostClient,
+    repo: &str,
+    ctx: &PrContext,
+    settings: &Settings,
+    files: &[&DiffFile],
+) -> Result<bool, String> {
+    let loc = Loc {
+        module: "pipeline",
+        func: "prepare_worktree",
+    };
+    if let Some(source) = remote_source(client, ctx, settings) {
+        info(
+            &loc,
+            &format!("Fetching the repository at {}", ctx.head_sha),
+        );
+        match handler.prepare_worktree_from_remote(ctx.number, &ctx.head_sha, &source) {
+            Ok(()) => return Ok(true),
+            Err(error) => warning(
+                &loc,
+                &format!(
+                    "Could not fetch the repository, so the worktree holds only the changed files: {error}. Check that the token can read the repository over HTTPS, or set PR_REVIEWER__FULL_REPOSITORY_CHECKOUT=false to skip the fetch."
+                ),
+            ),
+        }
+    }
+    let total = files.len();
+    info(&loc, &format!("Fetching contents of {total} changed files"));
+    let mut last_report = std::time::Instant::now();
+    let mut contents = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        if file.edit_type != "DELETED"
+            && let Some(content) = client.file_contents(repo, &file.filename, &ctx.head_sha)
+        {
+            contents.push((file.filename.clone(), content));
+        }
+        if last_report.elapsed() >= std::time::Duration::from_secs(10) {
+            info(
+                &loc,
+                &format!(
+                    "Processed {}/{total} files; loaded {}",
+                    index + 1,
+                    contents.len()
+                ),
+            );
+            last_report = std::time::Instant::now();
+        }
+    }
+    info(
+        &loc,
+        &format!(
+            "Preparing the worktree with {}/{total} changed files",
+            contents.len()
+        ),
+    );
+    handler
+        .prepare_worktree_from_files(ctx.number, &ctx.head_sha, &contents)
+        .map_err(|error| error.to_string())?;
+    Ok(false)
+}
+
 fn verify_review_head(client: &HostClient<'_>, repo: &str, ctx: &PrContext) -> Result<(), String> {
     if valid_review_head(&ctx.head_sha) {
         let current = client
@@ -1578,43 +1719,19 @@ fn review_hosted(
             }
         }
     }
-    let total = worktree_files.len();
-    info(
-        &prepare,
-        &format!("Fetching contents of {total} changed files"),
-    );
-    let mut last_report = std::time::Instant::now();
-    let mut contents = Vec::new();
-    for (index, file) in worktree_files.iter().enumerate() {
-        if file.edit_type != "DELETED"
-            && let Some(content) = client.file_contents(repo_full, &file.filename, &ctx.head_sha)
-        {
-            contents.push((file.filename.clone(), content));
-        }
-        if last_report.elapsed() >= std::time::Duration::from_secs(10) {
-            info(
-                &prepare,
-                &format!(
-                    "Processed {}/{total} files; loaded {}",
-                    index + 1,
-                    contents.len()
-                ),
-            );
-            last_report = std::time::Instant::now();
-        }
-    }
-    info(
-        &prepare,
-        &format!(
-            "Preparing the worktree with {}/{total} changed files",
-            contents.len()
-        ),
-    );
     let file_map = file_map_of(review_files);
     let mut handler = OpenCodeHandler::new(OpenCodeSettings::load(None));
-    if let Err(e) = handler.prepare_worktree_from_files(ctx.number, &ctx.head_sha, &contents) {
-        return fail(&format!("Failed to review PR: {e}"));
-    }
+    let full_tree = match prepare_hosted_worktree(
+        &mut handler,
+        client,
+        repo_full,
+        &ctx,
+        settings,
+        &worktree_files,
+    ) {
+        Ok(full_tree) => full_tree,
+        Err(e) => return fail(&format!("Failed to review PR: {e}")),
+    };
     let diff_path = match handler.write_review_diff(&diff) {
         Ok(path) => path,
         Err(error) => return fail(&format!("Failed to prepare the pull request diff: {error}")),
@@ -1637,6 +1754,7 @@ fn review_hosted(
         &history,
         delta.as_ref(),
         same_head,
+        full_tree,
         settings,
     );
     let (data, usage) = match complete_review(&handler, &task, &session, &file_map) {
@@ -1663,7 +1781,8 @@ fn review_hosted(
                     issue
                 })
                 .collect()
-        });
+        })
+        .map(|issues| findings_in_changed_files(issues, &ctx.files));
     if fresh.is_none() && previous.is_some() {
         return fail(
             "Failed to review PR: the review answer has no key_issues_to_review list, so previous findings cannot be rechecked",
@@ -1803,7 +1922,7 @@ fn describe_hosted(
     ctx: PrContext,
     repo_full: &str,
     cli: &NativeCli,
-    _settings: &Settings,
+    settings: &Settings,
     client: &HostClient,
 ) -> ExitCode {
     log_user_description(&ctx.body);
@@ -1822,18 +1941,12 @@ fn describe_hosted(
 
     let progress = client.create_comment(repo_full, ctx.number, "Preparing PR description...");
 
-    let contents: Vec<(String, String)> = ctx
-        .files
-        .iter()
-        .filter_map(|file| {
-            client
-                .file_contents(repo_full, &file.filename, &ctx.head_sha)
-                .map(|content| (file.filename.clone(), content))
-        })
-        .collect();
     let file_map = file_map_of(&ctx.files);
     let mut handler = OpenCodeHandler::new(OpenCodeSettings::load(None));
-    if let Err(e) = handler.prepare_worktree_from_files(ctx.number, &ctx.head_sha, &contents) {
+    let changed: Vec<&DiffFile> = ctx.files.iter().collect();
+    if let Err(e) =
+        prepare_hosted_worktree(&mut handler, client, repo_full, &ctx, settings, &changed)
+    {
         return fail(&format!(
             "Error generating PR description {repo_full}/{}: {e}",
             ctx.number
@@ -1920,7 +2033,7 @@ fn ask_hosted(
     ctx: PrContext,
     repo_full: &str,
     cli: &NativeCli,
-    _settings: &Settings,
+    settings: &Settings,
     client: &HostClient,
 ) -> ExitCode {
     info(
@@ -1934,18 +2047,12 @@ fn ask_hosted(
     log_main_language(&main_language);
 
     let question = cli.question.join(" ");
-    let contents: Vec<(String, String)> = ctx
-        .files
-        .iter()
-        .filter_map(|file| {
-            client
-                .file_contents(repo_full, &file.filename, &ctx.head_sha)
-                .map(|content| (file.filename.clone(), content))
-        })
-        .collect();
     let file_map = file_map_of(&ctx.files);
     let mut handler = OpenCodeHandler::new(OpenCodeSettings::load(None));
-    if let Err(e) = handler.prepare_worktree_from_files(ctx.number, &ctx.head_sha, &contents) {
+    let changed: Vec<&DiffFile> = ctx.files.iter().collect();
+    if let Err(e) =
+        prepare_hosted_worktree(&mut handler, client, repo_full, &ctx, settings, &changed)
+    {
         return fail(&format!("Failed to answer question: {e}"));
     }
     let session = handler.session_for_ask(repo_full, ctx.number);
@@ -2747,6 +2854,7 @@ fn review_task_prompt(
     history: &ReviewHistory,
     delta: Option<&ReviewDelta>,
     recheck: bool,
+    full_tree: bool,
     settings: &Settings,
 ) -> String {
     let mut task = format!(
@@ -2754,6 +2862,13 @@ fn review_task_prompt(
 Use the final versions of changed files for context. Report only issues introduced by the PR. \
 For inline findings, use the line numbers in the new version of the file (the + side of the diff).\n\n",
     );
+    task.push_str(if full_tree {
+        "The working tree is the whole repository at the pull request head. \
+Files outside the diff are context: read them to check callers, contracts and tests of the changed code, \
+and do not review them. Every finding must point at a file the pull request changes.\n\n"
+    } else {
+        "The working tree holds only the changed files, not the rest of the repository.\n\n"
+    });
     if let Some(delta) = delta {
         task.push_str(&format!(
             "This is an incremental review of {}..{}. The diff only contains changes since the last review. \
