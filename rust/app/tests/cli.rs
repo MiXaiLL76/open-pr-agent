@@ -638,12 +638,15 @@ set -e
 case "$*" in
   *"incremental review"*)
     grep -Fq '+delta-only' .pr-agent-review.diff
-    test ! -f src/untouched.py
+    # Every open finding is rechecked, so its file is readable even when the
+    # push did not touch it.
+    test -f src/untouched.py
     case "$*" in
-      *"Old touched issue"*) ;;
+      *"Old touched issue"*"Unchanged issue"*) ;;
       *) exit 1 ;;
     esac
-    text='{"review":{"key_issues_to_review":[{"relevant_file":"src/calculator.py","issue_header":"New issue","issue_content":"A regression.","start_line":1,"end_line":1}]}}'
+    # F1 gets an explicit verdict; F2 is not mentioned and must stay open.
+    text='{"review":{"key_issues_to_review":[{"relevant_file":"./src/calculator.py","issue_header":"New issue","issue_content":"A regression.","start_line":1,"end_line":1}],"resolved_findings":[{"id":"F1","reason":"Fixed by the new guard."}]}}'
     ;;
   *)
     grep -Fq 'diff --git' .pr-agent-review.diff
@@ -699,12 +702,39 @@ printf '{"type":"text","part":{"type":"text","text":"%s"}}\n' "$escaped"
         assert!(visible.contains("**New** · `src/calculator.py` · New issue"));
         assert!(!visible.contains("Old touched issue"));
         let (folded, _) = folded.split_once("</details>").unwrap();
-        assert!(folded.contains("**Resolved** · `src/calculator.py` · Old touched issue"));
+        assert!(folded.contains(
+            "**Resolved** · `src/calculator.py` · Old touched issue — Fixed by the new guard."
+        ));
     }
 
     let same = review();
     assert_eq!(same.code, 0, "{}{}", same.stdout, same.stderr);
     assert!(same.stdout.contains("already has a published review"));
+
+    // A requested recheck reviews the published head again and keeps the
+    // findings the reviewer did not rule on.
+    let recheck = run(
+        &["--pr_url", "https://github.com/org/repo/pull/123", "review"],
+        &[
+            ("GITHUB__BASE_URL", &base_url),
+            ("GITHUB__USER_TOKEN", "stub-token"),
+            ("GITHUB__AGENT_LOGIN", "review-bot"),
+            ("OPENCODE__BINARY", engine.to_str().unwrap()),
+            ("PR_REVIEWER__RECHECK_PUBLISHED_HEAD", "true"),
+        ],
+        None,
+    );
+    assert_eq!(recheck.code, 0, "{}{}", recheck.stdout, recheck.stderr);
+    assert!(!recheck.stdout.contains("already has a published review"));
+    {
+        let summary = summary.lock().unwrap();
+        let (report, changes) = summary.split_once("Changes since last review").unwrap();
+        assert!(report.contains("Old touched issue"));
+        assert!(report.contains("Unchanged issue"));
+        assert!(report.contains("New issue"));
+        assert!(changes.contains("**New** · `src/calculator.py` · Old touched issue"));
+        assert!(!changes.contains("Resolved findings"));
+    }
 
     run_number.store(2, Ordering::SeqCst);
     let rewritten = review();

@@ -156,10 +156,26 @@ impl OpenCodeHandler {
         )
     }
 
-    /// Fresh session id for idempotent review/describe runs on the same head SHA:
-    /// re-running the same push replays the same session.
-    pub fn session_for_head(&self, head_sha: &str) -> String {
-        format!("ses_{}_head-{}", self.settings.ask_session_prefix, head_sha)
+    /// Session id for one review/describe run, scoped to the command, the
+    /// repository, the pull request and the head SHA. A head SHA alone is
+    /// shared by every pull request opened from the same branch and by review
+    /// and describe on the same push; a shared session carries one pull
+    /// request's context into another's answer.
+    pub fn session_for_head(
+        &self,
+        command: &str,
+        repo_full_name: &str,
+        pr_number: u64,
+        head_sha: &str,
+    ) -> String {
+        format!(
+            "ses_{}_{}-{}-{}-{}",
+            self.settings.ask_session_prefix,
+            session_slug(command),
+            session_slug(repo_full_name),
+            pr_number,
+            session_slug(head_sha)
+        )
     }
 
     /// Materialize the PR head as a git worktree the agent reads: a temp repo
@@ -458,6 +474,19 @@ impl OpenCodeHandler {
             Some(output) => parse_agent_events(&output.stdout, review_destination.is_none()),
         }
     }
+}
+
+/// Keep a session id component to letters, digits, `-` and `_`.
+fn session_slug(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
 }
 
 /// The model+provider env the review carries, if any.
@@ -1460,7 +1489,19 @@ esac
             handler.session_for_ask("owner/repo", 54),
             "ses_pr-owner-repo-54"
         );
-        assert_eq!(handler.session_for_head("abc123"), "ses_pr_head-abc123");
+        assert_eq!(
+            handler.session_for_head("review", "owner/repo", 54, "abc123"),
+            "ses_pr_review-owner-repo-54-abc123"
+        );
+        // Two pull requests on one head, or two commands, never share a session.
+        assert_ne!(
+            handler.session_for_head("review", "owner/repo", 54, "abc123"),
+            handler.session_for_head("review", "owner/repo", 55, "abc123")
+        );
+        assert_ne!(
+            handler.session_for_head("review", "owner/repo", 54, "abc123"),
+            handler.session_for_head("describe", "owner/repo", 54, "abc123")
+        );
     }
 
     #[test]

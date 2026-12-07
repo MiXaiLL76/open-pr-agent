@@ -45,8 +45,10 @@ Makefile               build / test / format / lint / docker / docs
 2. **Fail-closed agent**: `pr-reviewer` is read-only (`edit`/`webfetch` denied),
    never runs with `--auto`, and has a wall-clock timeout with kill. The agent
    is embedded into the binary (`include_str!`, `settings/agents/pr-reviewer.md`).
-3. **Sessions are deterministic**: review uses `ses_pr_head-<sha>` (idempotent),
-   ask uses `ses_pr-<repo>-<n>` (dialogue). Ids must start with `ses_`.
+3. **Sessions are deterministic and scoped to one pull request**: review and
+   describe use `ses_pr_<command>-<repo>-<n>-<sha>` (idempotent per command, PR
+   and head), ask uses `ses_pr-<repo>-<n>` (dialogue). A head SHA alone is not
+   a key: one branch can back several PRs. Ids must start with `ses_`.
 4. **`.open-pr-agent/opencode.jsonc`** at the project root is the user's review
    config (MCP servers, etc.); the `pr-agent-llm` provider in it is overwritten
    from the env. We do not touch the global `~/.config/opencode` or the engine's

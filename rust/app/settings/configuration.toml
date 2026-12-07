@@ -213,6 +213,7 @@ max_previous_findings_chars = 8000
 show_previous_findings_summary = true
 
 inline_key_issues=false # Keep findings in the review summary. Enable to publish inline findings on GitHub.
+recheck_published_head=false # Review a head that already has a published review again and recheck its findings. Set it for reviews a person asks for; automatic runs on an unchanged head stay a no-op.
 min_finding_confidence=0 # Drop findings below this model-reported confidence (0-10); 0 keeps every finding and does not ask the model for one.
 extra_instructions = ""
 num_max_findings = 6 # maximum number of key issues /review reports (integer; default 6)

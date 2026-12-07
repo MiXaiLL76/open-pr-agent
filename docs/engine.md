@@ -9,7 +9,7 @@ providers and auth live in the opencode configuration.
 ```
 opencode run --format json --archived \
              --agent pr-reviewer \
-             --session ses_pr_head-<head-sha> \
+             --session ses_pr_review-<owner>-<repo>-<n>-<head-sha> \
              <task prompt>
 ```
 
@@ -73,19 +73,41 @@ requests, parallel contract cases — never share a directory.
 ## Review history
 
 Hosted reviews find the agent's latest summary by author and review marker.
-Each run gets that summary and, on GitHub, recent inline findings as context.
-On success the agent updates the same summary. GitHub skips posting an inline
-finding when an active bot comment already has the same file and headline.
+The summary stores the open findings, each with a stable id (`F1`, `F2`, ...).
+The next run lists them for the reviewer, which rechecks every one: a finding
+that still applies comes back with `previous_id`, one that no longer applies
+goes to `resolved_findings` with a reason. A finding the reviewer does not
+mention stays open; it closes only on an explicit verdict or when its file
+leaves the pull request. After a push the diff covers only the new commits,
+but the files of open findings are in the worktree too.
+
+A summary without stored findings is passed as text, with recent GitHub inline
+findings. On success the agent updates the same summary. GitHub skips posting
+an inline finding when an active bot comment already has the same file and
+headline, and a finding published inline stays out of the summary on later
+runs.
+
+A run on a head that already has a published review does nothing. Set
+`PR_REVIEWER__RECHECK_PUBLISHED_HEAD=true` for reviews a person asks for (the
+comment-command workflow does) to review that head again.
 
 ## Sessions
 
 | Command | Session id | Effect |
 |---|---|---|
-| review / describe / improve | `ses_pr_head-<head-sha>` | idempotent: re-running the same push replays the same session |
+| review / improve | `ses_pr_review-<owner>-<repo>-<n>-<head-sha>` | idempotent: re-running the same push of one PR replays the same session |
+| describe | `ses_pr_describe-<owner>-<repo>-<n>-<head-sha>` | separate from the review of the same push |
+| requested recheck | the review id plus `-recheck-<unix-time>` | a second look at a published head starts a clean session |
 | ask | `ses_pr-<owner>-<repo>-<n>` | dialogue history persists across questions on one PR |
 | plain diff | `ses_pr_head-<diff-digest>` | idempotent per patch content |
 
-Session ids must start with `ses_` (opencode validates the prefix).
+Session ids must start with `ses_` (opencode validates the prefix). Characters
+outside letters, digits, `-` and `_` become `-`. The id names the repository
+and the pull request because a head SHA is not unique to one: a branch with
+pull requests into two base branches has one head and two reviews.
+
+The webhook server runs one pipeline at a time per pull-request URL; events
+for different pull requests run in parallel.
 
 ## Model selection and engine config
 

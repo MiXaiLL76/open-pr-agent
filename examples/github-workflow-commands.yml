@@ -84,6 +84,8 @@ jobs:
               "-e", "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
               "-e", f"PR_URL={pr['html_url']}",
               "-e", f"COMMAND={command}",
+              # A person asked: review the head again even when it has a review.
+              "-e", "PR_REVIEWER__RECHECK_PUBLISHED_HEAD=true",
               os.environ["PR_AGENT_IMAGE"],
               *extra,
           ], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

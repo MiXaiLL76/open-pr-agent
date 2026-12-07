@@ -34,6 +34,18 @@ pub struct KeyIssuesComponentLink {
     /// behavior, ported by `finding_confidence`).
     #[serde(default)]
     pub confidence: Option<f64>,
+    /// The id of the previous finding this one continues, when the task
+    /// listed previous findings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_id: Option<String>,
+}
+
+/// A previous finding the reviewer rechecked and found no longer applies.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ResolvedFinding {
+    pub id: String,
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 /// A `/review` todo-sections row.
@@ -103,6 +115,9 @@ pub struct Review {
     #[serde(default, deserialize_with = "de_strip_literal")]
     pub relevant_tests: Option<String>,
     pub key_issues_to_review: Vec<KeyIssuesComponentLink>,
+    /// Previous findings that no longer apply, each with the reason.
+    #[serde(default)]
+    pub resolved_findings: Option<Vec<ResolvedFinding>>,
     #[serde(default)]
     pub security_concerns: Option<String>,
     /// Either the structured list or a free-text fallback string.
