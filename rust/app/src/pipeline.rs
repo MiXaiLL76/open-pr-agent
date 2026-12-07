@@ -479,6 +479,9 @@ const REVIEW_STATE_SUFFIX: &str = " -->";
 /// Bookkeeping fields the pipeline adds to a stored finding.
 const FINDING_ID: &str = "id";
 const FINDING_INLINE: &str = "published_inline";
+/// The title the finding's inline comment was posted under. The reviewer may
+/// reword the finding later; the comment keeps this title.
+const FINDING_INLINE_TITLE: &str = "published_inline_title";
 /// The field the reviewer sets to continue a previous finding.
 const FINDING_PREVIOUS_ID: &str = "previous_id";
 
@@ -608,6 +611,9 @@ struct Reconciled {
     findings: Vec<Yaml>,
     new: Vec<Yaml>,
     resolved: Vec<(Yaml, String)>,
+    /// The ids of the findings the reviewer reported in this run. Only these
+    /// carry line numbers that describe the current head.
+    restated: HashSet<String>,
     next_id: u64,
 }
 
@@ -636,7 +642,12 @@ fn reconcile_findings(
             .and_then(Yaml::as_str)
             .map(|id| id.trim().to_owned());
         if let Yaml::Mapping(fields) = &mut item {
-            for key in [FINDING_PREVIOUS_ID, FINDING_ID, FINDING_INLINE] {
+            for key in [
+                FINDING_PREVIOUS_ID,
+                FINDING_ID,
+                FINDING_INLINE,
+                FINDING_INLINE_TITLE,
+            ] {
                 fields.remove(key);
             }
         }
@@ -665,6 +676,11 @@ fn reconcile_findings(
                 if published_inline(&before) && same_location(&before, &item) {
                     set_finding_field(&mut item, FINDING_INLINE, Yaml::Bool(true));
                 }
+                // The link to the comment outlives a reworded title and a
+                // move: the old thread still belongs to this finding.
+                if let Some(title) = before.get(FINDING_INLINE_TITLE).cloned() {
+                    set_finding_field(&mut item, FINDING_INLINE_TITLE, title);
+                }
                 set_finding_field(&mut item, FINDING_ID, Yaml::String(id.clone()));
                 claimed.insert(id);
             }
@@ -685,7 +701,10 @@ fn reconcile_findings(
         if claimed.contains(id) {
             continue;
         }
-        let path = before["relevant_file"].as_str().unwrap_or_default();
+        // A path stored before paths were normalized must not read as a file
+        // that left the pull request.
+        let path =
+            normalize_finding_path(before["relevant_file"].as_str().unwrap_or_default(), files);
         if let Some((_, reason)) = dismissed
             .iter()
             .chain(verdicts)
@@ -701,11 +720,17 @@ fn reconcile_findings(
             findings.push(before.clone());
         }
     }
+    let restated = current
+        .iter()
+        .filter_map(finding_id)
+        .map(str::to_owned)
+        .collect();
     findings.extend(current);
     Reconciled {
         findings,
         new,
         resolved,
+        restated,
         next_id,
     }
 }
@@ -986,7 +1011,10 @@ impl ReviewHistory {
     /// The newest inline comment the reviewer posted for a finding.
     fn thread_for(&self, finding: &Yaml) -> Option<&PreviousInline> {
         let path = finding["relevant_file"].as_str()?;
-        let title = finding["issue_header"].as_str()?.trim();
+        let title = finding[FINDING_INLINE_TITLE]
+            .as_str()
+            .or_else(|| finding["issue_header"].as_str())?
+            .trim();
         self.inline
             .iter()
             .rev()
@@ -1783,11 +1811,18 @@ fn review_hosted(
                 .collect()
         })
         .map(|issues| findings_in_changed_files(issues, &ctx.files));
-    if fresh.is_none() && previous.is_some() {
-        return fail(
-            "Failed to review PR: the review answer has no key_issues_to_review list, so previous findings cannot be rechecked",
-        );
-    }
+    // An answer without the list rules on nothing: the previous findings stay
+    // open. Failing here would fail every later review of the pull request,
+    // because the published state is what asks for the list.
+    let fresh = fresh.or_else(|| {
+        previous.map(|_| {
+            warning(
+                &prepare,
+                "The review answer has no key_issues_to_review list; previous findings stay open and unchecked",
+            );
+            Vec::new()
+        })
+    });
     let reconciled = fresh.map(|fresh| {
         reconcile_findings(
             previous,
@@ -1823,8 +1858,17 @@ fn review_hosted(
         let mut comments = vec![];
         let mut candidates = vec![];
         let mut on_thread = vec![];
+        let mut superseded = vec![];
         for (index, issue) in state_findings.iter().enumerate() {
-            if published_inline(issue) {
+            // A finding carried over from an earlier run still has the line
+            // numbers of the head it was reported on; only one the reviewer
+            // restated in this run can be pinned to the current code.
+            let restated = finding_id(issue).is_some_and(|id| {
+                reconciled
+                    .as_ref()
+                    .is_some_and(|reconciled| reconciled.restated.contains(id))
+            });
+            if published_inline(issue) || !restated {
                 continue;
             }
             match inline_comment(issue, &ctx.files) {
@@ -1832,11 +1876,25 @@ fn review_hosted(
                 Some(comment) => {
                     comments.push(comment);
                     candidates.push(index);
+                    // The comment this one replaces, when the finding moved.
+                    if let Some(old) = history.thread_for(issue)
+                        && old.dismissed_by.is_none()
+                    {
+                        superseded.push(old);
+                    }
                 }
                 None => {}
             }
         }
         if !comments.is_empty() && client.create_inline_review(repo_full, ctx.number, &comments) {
+            for old in superseded {
+                client.close_inline_thread(
+                    repo_full,
+                    ctx.number,
+                    old,
+                    "Superseded by a newer comment on this finding.",
+                );
+            }
             info(
                 &Loc {
                     module: "pipeline",
@@ -1850,7 +1908,10 @@ fn review_hosted(
             on_thread.extend(candidates);
         }
         for index in on_thread {
-            set_finding_field(&mut state_findings[index], FINDING_INLINE, Yaml::Bool(true));
+            let finding = &mut state_findings[index];
+            let title = finding["issue_header"].clone();
+            set_finding_field(finding, FINDING_INLINE, Yaml::Bool(true));
+            set_finding_field(finding, FINDING_INLINE_TITLE, title);
         }
         let in_summary: Vec<Yaml> = state_findings
             .iter()
@@ -3517,6 +3578,64 @@ mod tests {
         assert_eq!(restored.next_id, 5);
         assert_eq!(finding_id(&restored.findings[3]), Some("F4"));
         assert!(published_inline(&restored.findings[0]));
+    }
+
+    #[test]
+    fn a_reworded_finding_keeps_the_link_to_its_inline_comment() {
+        let mut state = previous_state();
+        set_finding_field(
+            &mut state.findings[0],
+            FINDING_INLINE_TITLE,
+            Yaml::String("Leak".into()),
+        );
+        let files = [changed("a.rs"), changed("b.rs"), changed("gone.rs")];
+        // Same lines, new wording; the reviewer may not set the bookkeeping.
+        let fresh = [finding(
+            "{relevant_file: a.rs, issue_header: Handle is never closed, start_line: 3, end_line: 4, previous_id: F1, published_inline_title: Forged}",
+        )];
+        let reconciled = reconcile_findings(Some(&state), &fresh, &[], &[], &files);
+        let reworded = reconciled
+            .findings
+            .iter()
+            .find(|finding| finding_id(finding) == Some("F1"))
+            .unwrap();
+        assert_eq!(reworded[FINDING_INLINE_TITLE].as_str(), Some("Leak"));
+        assert!(published_inline(reworded));
+        // Only the restated finding has lines that describe the current head.
+        assert_eq!(reconciled.restated, HashSet::from(["F1".to_owned()]));
+
+        let history = ReviewHistory {
+            inline: vec![PreviousInline {
+                id: 10,
+                path: "a.rs".into(),
+                title: "Leak".into(),
+                body: "**Leak**\nThe handle leaks.".into(),
+                active: true,
+                replies: Vec::new(),
+                thread: None,
+                dismissed_by: None,
+            }],
+            ..ReviewHistory::default()
+        };
+        assert_eq!(
+            history.thread_for(reworded).map(|comment| comment.id),
+            Some(10)
+        );
+    }
+
+    #[test]
+    fn a_stored_path_is_normalized_before_the_file_is_called_gone() {
+        let mut state = previous_state();
+        set_finding_field(
+            &mut state.findings[1],
+            "relevant_file",
+            Yaml::String("./b.rs".into()),
+        );
+        let files = [changed("a.rs"), changed("b.rs"), changed("gone.rs")];
+        let reconciled = reconcile_findings(Some(&state), &[], &[], &[], &files);
+        assert!(reconciled.resolved.is_empty());
+        assert_eq!(reconciled.findings.len(), 4);
+        assert!(reconciled.restated.is_empty());
     }
 
     #[test]
