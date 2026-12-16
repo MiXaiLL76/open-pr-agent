@@ -27,7 +27,8 @@ rust/                  cargo workspace (3 crates)
     tests/cli.rs       integration: in-process Rust stubs for API and engine
   agent-rs/            command registry (aliases, check-run)
   diff-parsing-rs/     unified diff parser (typed + contract API)
-docker/                Dockerfile.rust (2 stages), entrypoint.sh
+Dockerfile             build the Rust binaries and package the opencode runtime
+docker/                entrypoint.sh
 action.yaml            GitHub Action (docker)
 examples/              ready-made CI workflows (GH, GL CI, GL webhook)
 docs/                  docs site sources: index.md, configuration.md, engine.md, examples.md, building.md

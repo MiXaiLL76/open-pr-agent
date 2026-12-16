@@ -11,6 +11,42 @@ by default. Set a specific tag or digest for a fixed version.
 | [gitlab-ci-review.yml](https://github.com/MiXaiLL76/open-pr-agent/blob/main/examples/gitlab-ci-review.yml) | GitLab CI, `merge_request_event` | Auto-review every MR push |
 | [gitlab-webhook-compose.yml](https://github.com/MiXaiLL76/open-pr-agent/blob/main/examples/gitlab-webhook-compose.yml) | GitLab webhook | Long-running `pr_agent_server` reacting to MR events |
 
+## Use the GitHub Action
+
+This workflow reviews pull requests from branches in the same repository.
+The Action builds its Docker image on a Linux x64 runner. Pin `uses` to a
+release or commit SHA for reproducible runs.
+
+```yaml
+name: Review pull requests
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+jobs:
+  review:
+    if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: MiXaiLL76/open-pr-agent@main
+        env:
+          PR_AGENT_LLM_BASE_URL: ${{ secrets.PR_AGENT_LLM_BASE_URL }}
+          PR_AGENT_LLM_API_KEY: ${{ secrets.PR_AGENT_LLM_API_KEY }}
+          PR_AGENT_MODEL: ${{ secrets.PR_AGENT_MODEL }}
+```
+
+By default the Action runs `review` with the workflow token. Set `command`
+to `describe`, `improve`, or `ask` to run a different command. For `ask`, pass
+the entire question in `extra_args`. The Action resolves the PR URL from the
+event, including `issue_comment` events on pull requests. For events such
+as `workflow_dispatch`, pass `pr_url` explicitly. The optional
+`github_token` and `opencode_model` inputs override the default token and
+select an opencode model, respectively.
+
 ## How the engine gets its model
 
 Set `PR_AGENT_LLM_BASE_URL`, `PR_AGENT_LLM_API_KEY` and `PR_AGENT_MODEL`

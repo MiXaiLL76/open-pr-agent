@@ -14,19 +14,33 @@ if [ -z "$PR_URL" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
     # In pull_request events GITHUB_REF is refs/pull/<n>/merge.
     case "${GITHUB_REF:-}" in
         refs/pull/*/merge)
-            number=$(echo "$GITHUB_REF" | cut -d/ -f3)
+            number=${GITHUB_REF#refs/pull/}
+            number=${number%/merge}
             PR_URL="https://github.com/${GITHUB_REPOSITORY}/pull/${number}"
             ;;
     esac
 fi
 
 if [ -z "$PR_URL" ]; then
-    echo "open-pr-agent: no PR_URL set and no pull_request event context found" >&2
+    echo "open-pr-agent: no pull request URL found. Set the pr_url input or the PR_URL environment variable." >&2
     exit 1
 fi
 
 COMMAND="${COMMAND:-review}"
-# Drop empty extra args: an action input left at '' arrives as an empty
-# positional that would otherwise join the ask question.
-set -- $(for arg in "$@"; do [ -n "$arg" ] && printf '%s\n' "$arg"; done)
+if [ "${OPENCODE__MODEL+x}" != x ] && [ -n "${PR_AGENT_ACTION_MODEL:-}" ]; then
+    export OPENCODE__MODEL="$PR_AGENT_ACTION_MODEL"
+fi
+
+# Drop empty positional arguments without splitting the remaining ones.
+for arg do
+    shift
+    if [ -n "$arg" ]; then
+        set -- "$@" "$arg"
+    fi
+done
+
+# Preserve spaces and glob characters in the question passed by the Action.
+if [ -n "${PR_AGENT_ACTION_EXTRA_ARGS:-}" ]; then
+    set -- "$@" "$PR_AGENT_ACTION_EXTRA_ARGS"
+fi
 exec pr_agent --pr_url "$PR_URL" "$COMMAND" "$@"

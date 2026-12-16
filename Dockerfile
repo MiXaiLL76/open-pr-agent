@@ -1,16 +1,15 @@
 # The open-pr-agent container: the Rust binaries, git, and the opencode engine.
 #
 # Build from the repository root:
-#   docker build -f docker/Dockerfile.rust -t open-pr-agent .
+#   docker build -f Dockerfile -t open-pr-agent .
 #
 # The engine is opencode v2 (`opencode run`), driven by the `pr_agent`
 # binary; the read-only `pr-reviewer` agent is packaged into every worktree
 # the engine prepares, so no global opencode config is required.
 #
-# By default opencode downloads from the official release files
-# (https://opencode.ai/files/bin/<version>/...). Behind a corporate mirror,
+# By default opencode downloads from its GitHub release. Behind a corporate mirror,
 # override the URL (and checksum) with build args:
-#   docker build -f docker/Dockerfile.rust \
+#   docker build -f Dockerfile \
 #     --build-arg OPENCODE_TARBALL_URL=https://mirror.example.com/opencode-linux-x64.tar.gz \
 #     --build-arg OPENCODE_SHA256=<sha256> -t open-pr-agent .
 
@@ -55,10 +54,10 @@ RUN --mount=type=secret,id=corpca \
 
 # ---- runtime: git + opencode + the binaries -------------------------------------
 FROM debian:bookworm-slim
-# Pin the engine release: the official files URL and its sha256.
+# Pin the engine release and the digest published for its GitHub asset.
 ARG OPENCODE_VERSION=2.5.1
 ARG OPENCODE_TARBALL_URL=
-ARG OPENCODE_SHA256=fc0f81522aceeabac47693d88389efa2bc517ce74c2c38fd6967819fcc6e4d3b
+ARG OPENCODE_SHA256=44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def
 RUN apt-get update \
     && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends git ca-certificates curl \
@@ -68,7 +67,7 @@ RUN apt-get update \
 # the secret the image's own CA store must already trust the endpoint.
 RUN --mount=type=secret,id=corpca \
     set -eux; \
-    url="${OPENCODE_TARBALL_URL:-https://opencode.ai/files/bin/${OPENCODE_VERSION}/opencode-linux-x64.tar.gz}"; \
+    url="${OPENCODE_TARBALL_URL:-https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64.tar.gz}"; \
     if [ -f /run/secrets/corpca ]; then \
         export SSL_CERT_FILE=/run/secrets/corpca; \
         NODE_EXTRA_CA_CERTS=/run/secrets/corpca; \

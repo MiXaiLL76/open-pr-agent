@@ -25,7 +25,7 @@ The Dockerfile pins the OpenCode release and SHA-256 checksum. To build through
 a corporate mirror, set the matching URL and checksum:
 
 ```sh
-docker build -f docker/Dockerfile.rust -t open-pr-agent:local \
+docker build -f Dockerfile -t open-pr-agent:local \
   --build-arg OPENCODE_TARBALL_URL=https://mirror.example.com/opencode-linux-x64.tar.gz \
   --build-arg OPENCODE_SHA256="$OPENCODE_SHA256" .
 ```
