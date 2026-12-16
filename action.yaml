@@ -1,5 +1,6 @@
 name: 'open-pr-agent'
-description: 'Summarize, review and answer questions for pull requests, driven by the opencode engine'
+description: 'Review and summarize pull requests and answer questions with opencode.'
+author: 'MiXaiLL76'
 branding:
   icon: 'award'
   color: 'green'
@@ -9,23 +10,29 @@ inputs:
     required: false
     default: 'review'
   extra_args:
-    description: 'Extra arguments after the command (e.g. the question for ask).'
+    description: 'A single argument after the command, such as the full question for ask.'
     required: false
     default: ''
   github_token:
     description: 'Token for the GitHub API. Defaults to the workflow github.token.'
     required: false
     default: ${{ github.token }}
+  pr_url:
+    description: 'Pull request URL. Defaults to the PR associated with the workflow event.'
+    required: false
+    default: ${{ github.event.pull_request.html_url || github.event.issue.pull_request.html_url || '' }}
   opencode_model:
-    description: 'Model for the engine, as provider/model (e.g. litellm/gpt-oss). Empty uses the opencode config default.'
+    description: 'Optional model override in provider/model format.'
     required: false
     default: ''
 runs:
   using: 'docker'
-  image: 'docker/Dockerfile.rust'
+  # GitHub uses the Dockerfile directory as the build context.
+  image: 'Dockerfile'
   env:
     COMMAND: ${{ inputs.command }}
     GITHUB__USER_TOKEN: ${{ inputs.github_token }}
-    OPENCODE__MODEL: ${{ inputs.opencode_model }}
-  args:
-    - ${{ inputs.extra_args }}
+    PR_URL: ${{ inputs.pr_url }}
+    PR_AGENT_ACTION_MODEL: ${{ inputs.opencode_model }}
+    # Pass the question as data to preserve multiline text and shell characters.
+    PR_AGENT_ACTION_EXTRA_ARGS: ${{ inputs.extra_args }}

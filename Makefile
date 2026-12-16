@@ -50,7 +50,7 @@ check: lint test ## Run lint and tests
 ci: lint test build ## Run the CI checks locally
 
 docker-build: ## Build the container image (IMAGE and TAG variables)
-	$(DOCKER) build -f docker/Dockerfile.rust -t $(IMAGE):$(TAG) .
+	$(DOCKER) build -f Dockerfile -t $(IMAGE):$(TAG) .
 
 docker-push: ## Push the container image (IMAGE and TAG variables)
 	$(DOCKER) push $(IMAGE):$(TAG)
