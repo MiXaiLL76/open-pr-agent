@@ -18,6 +18,13 @@ mod i18n {
     pub const SUGGESTED_FIX: &str = "Suggested fix";
 }
 
+/// Footer appended to every rendered review, crediting the project behind it.
+const FOOTER: &str = concat!(
+    "<sub>Reviewed with <a href=\"",
+    "https://github.com/MiXaiLL76/open-pr-agent",
+    "\">open-pr-agent</a></sub>\n"
+);
+
 /// Render the full review markdown, GFM tables when supported.
 pub fn render_review_markdown(review: &Value, gfm: bool, intro: bool) -> String {
     let mut text = String::from("## PR Reviewer Guide 🔍\n\n");
@@ -26,6 +33,7 @@ pub fn render_review_markdown(review: &Value, gfm: bool, intro: bool) -> String 
     }
     if !gfm {
         // Non-GFM providers get `###` sections; ported with the providers that need them.
+        text.push_str(FOOTER);
         return text;
     }
     text.push_str("<table>\n");
@@ -40,6 +48,7 @@ pub fn render_review_markdown(review: &Value, gfm: bool, intro: bool) -> String 
         render_row(&mut text, key, value);
     }
     text.push_str("</table>\n");
+    text.push_str(FOOTER);
     text
 }
 
@@ -289,7 +298,25 @@ mod tests {
         assert!(text.contains("<strong>Recommended focus areas for review</strong><br><br>\n\n"));
         assert!(text.contains("<strong>Division without zero check</strong><br>The divide method does not guard against a zero divisor."));
         assert!(text.contains("<details><summary>Suggested fix</summary>\n\n```text\n"));
-        assert!(text.ends_with("</details>\n\n</td></tr>\n</table>\n"));
+        assert!(text.ends_with(
+            "</details>\n\n</td></tr>\n</table>\n\
+             <sub>Reviewed with <a href=\"https://github.com/MiXaiLL76/open-pr-agent\">open-pr-agent</a></sub>\n"
+        ));
+    }
+
+    #[test]
+    fn footer_links_the_project_in_both_modes() {
+        let review = review_mapping();
+        for gfm in [true, false] {
+            let text = render_review_markdown(&review, gfm, true);
+            assert!(
+                text.ends_with(
+                    "<sub>Reviewed with <a href=\"https://github.com/MiXaiLL76/open-pr-agent\">\
+                     open-pr-agent</a></sub>\n"
+                ),
+                "footer missing for gfm={gfm}: {text:?}"
+            );
+        }
     }
 
     #[test]
