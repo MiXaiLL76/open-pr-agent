@@ -55,9 +55,9 @@ RUN --mount=type=secret,id=corpca \
 # ---- runtime: git + opencode + the binaries -------------------------------------
 FROM debian:bookworm-slim
 # Pin the engine release and the digest published for its GitHub asset.
-ARG OPENCODE_VERSION=2.5.1
+ARG OPENCODE_VERSION=2.6.6
 ARG OPENCODE_TARBALL_URL=
-ARG OPENCODE_SHA256=44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def
+ARG OPENCODE_SHA256=66c939505a2f03124afbe472501be419ab12c41458563ae09932c8bc6aa5072e
 RUN apt-get update \
     && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends git ca-certificates curl \
