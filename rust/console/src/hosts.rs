@@ -66,10 +66,15 @@ impl Host<'_> {
         if status.is_success() {
             return Ok(serde_json::from_str(&body).unwrap_or(Value::Null));
         }
-        // Hosts explain a refusal in a JSON `message`; anything else is shown as is.
+        // Hosts explain a refusal in a JSON `message` or `error`; anything
+        // else is shown as is.
         let reason = serde_json::from_str::<Value>(&body)
             .ok()
-            .and_then(|json| json["message"].as_str().map(str::to_string))
+            .and_then(|json| {
+                ["message", "error"]
+                    .iter()
+                    .find_map(|key| json[*key].as_str().map(str::to_string))
+            })
             .unwrap_or(body);
         let reason: String = reason.chars().take(300).collect();
         let hint = match (status.as_u16(), self.is_gitlab()) {
@@ -230,7 +235,11 @@ impl Host<'_> {
         let request = self
             .request(Method::POST, &self.hooks_path(reference))
             .json(&body);
-        Ok(self.send(request).await?["id"].to_string())
+        let created = self
+            .send(request)
+            .await
+            .map_err(|error| hook_refusal(error, url, self.is_gitlab()))?;
+        Ok(created["id"].to_string())
     }
 
     pub async fn delete_hook(&self, reference: &str, hook: &str) -> Result<(), String> {
@@ -238,5 +247,55 @@ impl Host<'_> {
         self.send(self.request(Method::DELETE, &path))
             .await
             .map(|_| ())
+    }
+}
+
+/// Why a host did not take a webhook. A 422 is about the address: the host
+/// checks that it may call it before storing the hook, and its own words
+/// ("Invalid url given") do not say which address or what to change.
+fn hook_refusal(error: String, url: &str, gitlab: bool) -> String {
+    if !error.contains(" 422 ") {
+        return error;
+    }
+    let error = error.trim_end_matches('.');
+    let local = if gitlab {
+        " A GitLab that has to call a private address needs \"Allow requests to the local network from \
+         webhooks and integrations\" switched on by its administrator (Admin area, Settings, Network, \
+         Outbound requests)."
+    } else {
+        ""
+    };
+    format!(
+        "{error}. The console asked for the webhook address {url}, built from CONSOLE_PUBLIC_URL. \
+         The git host refuses an address it cannot or may not call: localhost, a private network \
+         address, or a name it cannot resolve. Set CONSOLE_PUBLIC_URL to an address the git host \
+         reaches, restart the console and turn reviews on again.{local}"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_webhook_address_says_what_to_change() {
+        let url = "http://localhost:3000/hooks/gitlab/1";
+        let refused = "GitLab answered 422 Unprocessable Entity: Invalid url given".to_string();
+        let explained = hook_refusal(refused, url, true);
+        assert!(
+            explained.starts_with("GitLab answered 422 Unprocessable Entity: Invalid url given. ")
+        );
+        assert!(explained.contains(url));
+        assert!(explained.contains("CONSOLE_PUBLIC_URL"));
+        assert!(explained.contains("Allow requests to the local network"));
+        let github = hook_refusal(
+            "GitHub answered 422 Unprocessable Entity: no".into(),
+            url,
+            false,
+        );
+        assert!(github.contains("CONSOLE_PUBLIC_URL") && !github.contains("GitLab that"));
+        // Any other refusal is about the token and is left as it is.
+        let other = "GitLab answered 403 Forbidden: no".to_string();
+        assert_eq!(hook_refusal(other.clone(), url, true), other);
     }
 }

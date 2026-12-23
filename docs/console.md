@@ -39,7 +39,14 @@ Then:
 4. **Integrations**: connect GitHub or GitLab with a token.
 5. **Repositories**: turn reviews on. New and updated pull requests are reviewed from then on.
 
-The git host must reach `CONSOLE_PUBLIC_URL` to deliver webhooks.
+The git host must reach `CONSOLE_PUBLIC_URL` to deliver webhooks, and it
+checks the address when reviews are turned on. `Invalid url given` from
+GitLab (or a 422 from GitHub) means the host refuses that address: it is
+`localhost`, a private network address, or a name the host cannot resolve.
+Set `CONSOLE_PUBLIC_URL` to an address the host reaches and restart the
+console. A self-managed GitLab calls private addresses only after its
+administrator enables **Allow requests to the local network from webhooks and
+integrations** (Admin area → Settings → Network → Outbound requests).
 
 ## Configuration
 

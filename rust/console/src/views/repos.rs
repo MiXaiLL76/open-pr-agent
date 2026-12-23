@@ -144,7 +144,14 @@ pub async fn toggle(
                     );
                 }
             }
-            Err(error) => db.set_repo_state(id, false, "", "error", &error).await?,
+            Err(error) => {
+                // The row shows the reason; the log keeps it for the operator.
+                eprintln!(
+                    "repos:toggle cannot register the webhook of {}: {error}",
+                    repo.full_name
+                );
+                db.set_repo_state(id, false, "", "error", &error).await?;
+            }
         }
     }
     let repo = db.repo(id).await?.ok_or(AppError::NotFound)?;
