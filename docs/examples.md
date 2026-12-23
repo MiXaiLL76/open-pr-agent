@@ -10,6 +10,7 @@ by default. Set a specific tag or digest for a fixed version.
 | [github-workflow-commands.yml](https://github.com/MiXaiLL76/open-pr-agent/blob/main/examples/github-workflow-commands.yml) | GitHub, `issue_comment` | `/review`, `/describe`, `/ask <question>` in PR comments |
 | [gitlab-ci-review.yml](https://github.com/MiXaiLL76/open-pr-agent/blob/main/examples/gitlab-ci-review.yml) | GitLab CI, `merge_request_event` | Auto-review every MR push |
 | [gitlab-webhook-compose.yml](https://github.com/MiXaiLL76/open-pr-agent/blob/main/examples/gitlab-webhook-compose.yml) | GitLab webhook | Long-running `pr_agent_server` reacting to MR events |
+| [console-compose.yml](https://github.com/MiXaiLL76/open-pr-agent/blob/main/examples/console-compose.yml) | GitHub and GitLab webhooks | The [web console](console.md): sign-in, teams, repositories, findings |
 
 ## Use the GitHub Action
 

@@ -13,7 +13,7 @@ and none should be added.
 ## Repository map
 
 ```
-rust/                  cargo workspace (3 crates)
+rust/                  cargo workspace (4 crates)
   app/                 main crate: lib + 2 binaries
     src/pipeline.rs    command routing + review/describe/ask
     src/github.rs      GitHub API adapter (octocrab)
@@ -25,13 +25,21 @@ rust/                  cargo workspace (3 crates)
     src/blobs.rs       usage/errors — user-facing messages
     src/bin/server.rs  pr_agent_server — axum webhook (GH+GL)
     tests/cli.rs       integration: in-process Rust stubs for API and engine
+  console/             web console: lib + pr_agent_console binary
+    src/db.rs          storage, one SQL subset for SQLite and PostgreSQL (sqlx Any)
+    src/auth.rs        OIDC sign-in, sessions, same-origin check
+    src/runner.rs      review queue: spawns pr_agent per pull request
+    src/hooks.rs       per-connection GitHub/GitLab webhooks
+    src/hosts.rs       git host calls the console makes itself
+    src/views/         server-rendered pages (maud + htmx)
+    tests/             store.rs (database), web.rs (end to end with stubs)
   agent-rs/            command registry (aliases, check-run)
   diff-parsing-rs/     unified diff parser (typed + contract API)
 Dockerfile             build the Rust binaries and package the opencode runtime
 docker/                entrypoint.sh
 action.yaml            GitHub Action (docker)
-examples/              ready-made CI workflows (GH, GL CI, GL webhook)
-docs/                  docs site sources: index.md, configuration.md, engine.md, examples.md, building.md
+examples/              ready-made CI workflows (GH, GL CI, GL webhook) and the console compose file
+docs/                  docs site sources: index.md, configuration.md, engine.md, console.md, examples.md, building.md
 zensical.toml          docs site config (Zensical, GitHub Pages)
 .github/workflows/     CI (lint/test/build), Docker (image), Documentation (Pages)
 Makefile               build / test / format / lint / docker / docs
@@ -59,6 +67,12 @@ Makefile               build / test / format / lint / docker / docs
 5. Logs and output are plain text: `module:func`, no line numbers, no Python
    tracebacks. Error messages say **what** broke and **how** to fix it (which
    env vars to set).
+6. **The console never calls the engine in-process.** It starts the `pr_agent`
+   binary per review with that connection's token in the child environment,
+   and removes its own secrets from it. Stored tokens are encrypted with
+   `CONSOLE_SECRET_KEY`. Without OIDC settings the console does not start,
+   unless `CONSOLE_DEV_NO_AUTH=true` is set. Its SQL stays in the subset
+   SQLite and PostgreSQL share (see the header of `console/src/db.rs`).
 
 ## Build and checks (required before committing)
 
@@ -78,8 +92,11 @@ The Docker workflow builds and scans images and publishes them to GHCR from
 main and version tags. Use `ghcr.io/mixaill76/open-pr-agent:latest` for the
 published image. See the [build guide](https://mixaill76.github.io/open-pr-agent/building/)
 for custom images and mirrors.
-The image has two binaries: `pr_agent` (CLI, entrypoint) and `pr_agent_server`
-(webhook).
+The image has three binaries: `pr_agent` (CLI, entrypoint), `pr_agent_server`
+(webhook) and `pr_agent_console` (web console).
+
+Console storage tests run on SQLite by default. Set `CONSOLE_TEST_DATABASE_URL`
+to a PostgreSQL address to run `tests/store.rs` against it.
 
 Docs: `make docs-build` (Zensical, version pinned in `requirements-docs.txt`)
 and `make docs-serve`. The Documentation workflow builds on docs changes and
@@ -98,7 +115,8 @@ env PR_AGENT_LLM_BASE_URL=https://lite.ai.xxxx.com/v1 \
 
 - Comments in English, imperative, explaining *why*.
 - 120 columns; `cargo fmt` is required. Do not add crates: the workspace is
-  `app` + 2 port crates; new logic goes into `app`.
+  `app`, `console` and 2 port crates. Review logic goes into `app`; the web
+  UI, its storage and sign-in go into `console`, which does not depend on `app`.
 - Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`).
 - Commit only after test/fmt/clippy pass; push with `git push origin HEAD`.
 

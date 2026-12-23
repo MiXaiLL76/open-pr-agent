@@ -214,6 +214,7 @@ show_previous_findings_summary = true
 
 inline_key_issues=false # Keep findings in the review summary. Enable to publish inline findings on GitHub.
 full_repository_checkout=true # Fetch the whole repository at the pull request head for the agent's worktree, so it can read callers, types and tests outside the diff. Needs HTTPS access to the git host with the API token. When the fetch fails, or when false, the worktree holds only the changed files.
+skip_with_json_output=false # With --json-output a review normally runs every time, so the artifact always holds a review. Set it when the caller keeps its own record: a run with nothing to review (the head already has a published review, or nothing changed) then spends no model call and writes {"skipped": "<reason>"} to the artifact.
 recheck_published_head=false # Review a head that already has a published review again and recheck its findings. Set it for reviews a person asks for; automatic runs on an unchanged head stay a no-op.
 min_finding_confidence=0 # Drop findings below this model-reported confidence (0-10); 0 keeps every finding and does not ask the model for one.
 extra_instructions = ""

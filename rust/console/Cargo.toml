@@ -1,0 +1,34 @@
+[package]
+name = "pr_agent_console"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Self-hosted web console for open-pr-agent: teams, repositories, findings, review runs and agent settings"
+
+[lib]
+name = "console"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pr_agent_console"
+path = "src/main.rs"
+
+[dependencies]
+axum = { workspace = true }
+tokio = { workspace = true, features = ["process", "sync", "time", "io-util", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+base64 = "0.22"
+percent-encoding = "2"
+# One query layer for both stores: SQLite by default, PostgreSQL by DATABASE_URL.
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "any", "sqlite", "postgres"] }
+maud = "0.27"
+# Host tokens and the model key are stored encrypted with a key from the environment.
+aes-gcm = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "system-proxy", "json", "form"] }
+tempfile = "3"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

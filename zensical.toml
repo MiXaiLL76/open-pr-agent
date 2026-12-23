@@ -4,19 +4,27 @@ site_description = "AI reviewer for pull requests, powered by the opencode engin
 site_url = "https://mixaill76.github.io/open-pr-agent/"
 repo_url = "https://github.com/MiXaiLL76/open-pr-agent"
 repo_name = "MiXaiLL76/open-pr-agent"
+# The console's look: neutral greys, one blue, monospace type.
+extra_css = ["stylesheets/extra.css"]
 
 nav = [
   { "Home" = "index.md" },
   { "Configuration" = "configuration.md" },
   { "Engine" = "engine.md" },
+  { "Web console" = "console.md" },
   { "Examples" = "examples.md" },
   { "Build from source" = "building.md" },
 ]
 
 [project.theme]
+logo = "assets/mark.svg"
+favicon = "assets/mark.svg"
+# System monospace fonts from extra.css; nothing is loaded from Google Fonts.
+font = false
+# The scheme follows the reader's system, as the console does; the toggle overrides it.
 palette = [
-  { scheme = "default", primary = "indigo", accent = "indigo", toggle = { icon = "material/brightness-7", name = "Switch to dark mode" } },
-  { scheme = "slate", primary = "indigo", accent = "indigo", toggle = { icon = "material/brightness-4", name = "Switch to light mode" } },
+  { media = "(prefers-color-scheme: light)", scheme = "default", primary = "custom", accent = "custom", toggle = { icon = "material/brightness-7", name = "Switch to dark mode" } },
+  { media = "(prefers-color-scheme: dark)", scheme = "slate", primary = "custom", accent = "custom", toggle = { icon = "material/brightness-4", name = "Switch to light mode" } },
 ]
 features = [
   "navigation.sections",

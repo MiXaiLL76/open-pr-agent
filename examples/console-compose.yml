@@ -1,0 +1,39 @@
+# Web console: sign in, connect GitHub or GitLab, switch reviews on per
+# repository and follow the findings. See docs/console.md.
+#
+# Deploy:
+#   export CONSOLE_SECRET_KEY="$(openssl rand -base64 32)"
+#   docker compose -f console-compose.yml up -d
+#
+# Put a TLS-terminating proxy in front and point CONSOLE_PUBLIC_URL at it.
+# The git hosts deliver webhooks to that address, so they must reach it.
+
+services:
+  console:
+    image: ${PR_AGENT_IMAGE:-ghcr.io/mixaill76/open-pr-agent:latest}
+    restart: unless-stopped
+    # The image entrypoint runs the CLI; the console is the third binary.
+    entrypoint: ["pr_agent_console"]
+    ports:
+      - "3000:3000"
+    environment:
+      CONSOLE_PUBLIC_URL: https://pr-console.example.com
+      # Encrypts stored tokens. Keep it: without it every host must be reconnected.
+      CONSOLE_SECRET_KEY: ${CONSOLE_SECRET_KEY}
+      # Sign-in. Register <CONSOLE_PUBLIC_URL>/auth/callback as the redirect URI.
+      OIDC_ISSUER_URL: https://idp.example.com/realms/company
+      OIDC_CLIENT_ID: pr-console
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET}
+      # Who may change agent settings and see every team.
+      CONSOLE_ADMIN_EMAILS: admin@example.com
+      # SQLite on the volume below. For PostgreSQL:
+      #   DATABASE_URL: postgres://console:${POSTGRES_PASSWORD}@postgres/console
+      DATABASE_URL: sqlite:///data/console.db?mode=rwc
+      PORT: "3000"
+    volumes:
+      - console-data:/data
+      # Trust store for a corporate CA, when the git host or model uses one.
+      - /etc/ssl/certs:/etc/ssl/certs:ro
+
+volumes:
+  console-data:
