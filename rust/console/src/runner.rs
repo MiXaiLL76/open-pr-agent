@@ -38,6 +38,7 @@ type PullKey = (i64, i64);
 pub struct Runner {
     /// Reviews running at once.
     slots: Semaphore,
+    enqueue_lock: tokio::sync::Mutex<()>,
     /// One review of a pull request at a time: two would read the same
     /// published state and overwrite each other's summary.
     pulls: Mutex<HashMap<PullKey, Arc<tokio::sync::Mutex<()>>>>,
@@ -47,6 +48,7 @@ impl Runner {
     pub fn new(max_concurrent: usize) -> Self {
         Self {
             slots: Semaphore::new(max_concurrent),
+            enqueue_lock: tokio::sync::Mutex::default(),
             pulls: Mutex::default(),
         }
     }
@@ -250,7 +252,16 @@ struct Outcome {
 /// already waits in the queue joins that run.
 pub async fn enqueue(state: &AppState, request: ReviewRequest) -> Result<i64, AppError> {
     let (repository, number) = (request.repo.id, request.pr_number);
-    if let Some(run) = state.db.queued_run(repository, number).await? {
+    let _enqueue = state.runner.enqueue_lock.lock().await;
+    let queued = if request.origin == "manual" {
+        state
+            .db
+            .promote_queued_run(repository, number, &request.requested_by)
+            .await?
+    } else {
+        state.db.queued_run(repository, number).await?
+    };
+    if let Some(run) = queued {
         return Ok(run);
     }
     let run = state
@@ -307,9 +318,22 @@ async fn stop(child: &mut tokio::process::Child) {
 async fn review(state: &AppState, run: i64, request: &ReviewRequest) -> Result<Outcome, String> {
     let db = &state.db;
     let storage = |error: sqlx::Error| format!("The console database failed: {error}");
-    db.start_run(run, time::now()).await.map_err(storage)?;
+    let origin = db.start_run(run, time::now()).await.map_err(storage)?;
+    let repo = db
+        .repo(request.repo.id)
+        .await
+        .map_err(storage)?
+        .ok_or("The repository was removed.")?;
+    if !repo.enabled {
+        return Ok(Outcome {
+            status: "skipped",
+            exit_code: 0,
+            log: "Reviews were turned off for this repository.".into(),
+            tokens: (0, 0),
+        });
+    }
     let connection = db
-        .connection(request.repo.connection_id)
+        .connection(repo.connection_id)
         .await
         .map_err(storage)?
         .ok_or("The connection of this repository was removed.")?;
@@ -346,11 +370,7 @@ async fn review(state: &AppState, run: i64, request: &ReviewRequest) -> Result<O
     // Only a person's request reviews an already reviewed head again. Set
     // for webhooks too: a value inherited from the console's environment
     // would make every redelivered event a paid review.
-    let recheck = if request.origin == "manual" {
-        "true"
-    } else {
-        "false"
-    };
+    let recheck = if origin == "manual" { "true" } else { "false" };
     command.env("PR_REVIEWER__RECHECK_PUBLISHED_HEAD", recheck);
     #[cfg(unix)]
     command.process_group(0);

@@ -74,8 +74,8 @@ Register a confidential OIDC client with the redirect URI
 console sends the client secret in the token request body
 (`client_secret_post`) and uses PKCE.
 
-The email claim identifies a person, so the provider must release it. A
-provider that reports the email as unverified is refused.
+The email claim identifies a person. Configure the provider to include
+`email` and the boolean claim `email_verified: true` in the ID token.
 
 - **Administrators** see, change and check agent settings, see and manage every team, and
   open the **Users** page. There are two kinds:

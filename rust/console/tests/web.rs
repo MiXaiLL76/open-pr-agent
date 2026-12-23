@@ -96,6 +96,10 @@ echo "engine: [${PR_AGENT_MODEL:-unset}] [${PR_AGENT_LLM_BASE_URL:-unset}] [${PR
 echo "instructions: [${PR_REVIEWER__EXTRA_INSTRUCTIONS:-unset}]"
 echo "flags: recheck=[${PR_REVIEWER__RECHECK_PUBLISHED_HEAD:-unset}] skip=[${PR_REVIEWER__SKIP_WITH_JSON_OUTPUT:-unset}]"
 here=$(dirname "$0")
+if [ -f "$here/hold-review" ]; then
+  touch "$here/review-started"
+  while [ -f "$here/hold-review" ]; do sleep 0.02; done
+fi
 if [ -f "$here/lose-result" ]; then
   exit 0
 fi
@@ -197,6 +201,47 @@ async fn finished_run(state: &AppState, id: i64) -> console::db::Run {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     panic!("run {id} did not finish");
+}
+
+#[tokio::test]
+async fn oidc_callback_requires_the_browser_that_started_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = console(
+        dir.path(),
+        &[
+            ("OIDC_ISSUER_URL", "https://idp.example.com"),
+            ("OIDC_CLIENT_ID", "console"),
+            ("OIDC_CLIENT_SECRET", "test-secret"),
+            ("CONSOLE_ADMIN_EMAILS", "admin@example.com"),
+        ],
+    )
+    .await;
+    let key = crypto::sha256_hex(b"login:original-browser");
+    state
+        .db
+        .save_login_state(&key, "nonce", "verifier", console::time::now())
+        .await
+        .unwrap();
+    let callback = "/auth/callback?code=code&state=login";
+    let missing = send(&state, callback, None, &[]).await;
+    assert!(missing.body.contains("Start sign-in again in this browser"));
+    let other = send(
+        &state,
+        callback,
+        None,
+        &[("cookie", "__Host-console_login=other-browser")],
+    )
+    .await;
+    assert!(other.body.contains("expired or was already used"));
+    assert!(!other.headers.contains_key("set-cookie"));
+    assert!(
+        state
+            .db
+            .take_login_state(&key, console::time::now() - 600)
+            .await
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[tokio::test]
@@ -352,6 +397,50 @@ async fn a_webhook_runs_a_review_and_records_its_findings() {
     let foreign = [("origin", "https://evil.example.com")];
     let foreign = send(&state, "/teams", Some("name=X"), &foreign).await;
     assert_eq!(foreign.status, StatusCode::FORBIDDEN);
+
+    // Keep one review running so the next webhook stays queued.
+    let hold = dir.path().join("hold-review");
+    std::fs::write(&hold, "").unwrap();
+    assert_eq!(
+        location(&send(&state, "/pulls/1/review", Some(""), &[]).await),
+        "/runs/5"
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !dir.path().join("review-started").exists() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    send(&state, "/hooks/gitlab/1", Some(&event), &genuine).await;
+    let promoted = send(&state, "/pulls/1/review", Some(""), &[]).await;
+    assert_eq!(location(&promoted), "/runs/6");
+    std::fs::remove_file(&hold).unwrap();
+    let promoted = finished_run(&state, 6).await;
+    assert_eq!(promoted.origin, "manual");
+    assert!(promoted.log.contains("flags: recheck=[true] skip=[true]"));
+
+    // Disable the repository before its queued review can start.
+    std::fs::remove_file(dir.path().join("review-started")).unwrap();
+    std::fs::write(&hold, "").unwrap();
+    assert_eq!(
+        location(&send(&state, "/pulls/1/review", Some(""), &[]).await),
+        "/runs/7"
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !dir.path().join("review-started").exists() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    send(&state, "/hooks/gitlab/1", Some(&event), &genuine).await;
+    let disabled = send(&state, "/repositories/1/toggle", Some(""), &[]).await;
+    std::fs::remove_file(&hold).unwrap();
+    assert_eq!(disabled.status, StatusCode::OK);
+    let stopped = finished_run(&state, 8).await;
+    assert_eq!(stopped.status, "skipped");
+    assert_eq!(stopped.log, "Reviews were turned off for this repository.");
 }
 
 /// Sign a person in by writing a session, and return the cookie header.

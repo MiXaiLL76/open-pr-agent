@@ -1040,7 +1040,8 @@ impl Db {
     /// joins it instead of queueing a second review of the same head.
     pub async fn queued_run(&self, repository: i64, pr_number: i64) -> DbResult<Option<i64>> {
         let row = sqlx::query(
-            "SELECT id FROM runs WHERE repository_id = $1 AND pr_number = $2 AND status = 'queued'",
+            "SELECT id FROM runs WHERE repository_id = $1 AND pr_number = $2 AND status = 'queued' \
+             ORDER BY id LIMIT 1",
         )
         .bind(repository)
         .bind(pr_number)
@@ -1049,13 +1050,35 @@ impl Db {
         Ok(row.map(|row| int(&row, "id")))
     }
 
-    pub async fn start_run(&self, id: i64, now: i64) -> DbResult<()> {
-        sqlx::query("UPDATE runs SET status = 'running', started_at = $1 WHERE id = $2")
-            .bind(now)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+    /// Upgrade a queued review before the worker claims it.
+    pub async fn promote_queued_run(
+        &self,
+        repository: i64,
+        pr_number: i64,
+        requested_by: &str,
+    ) -> DbResult<Option<i64>> {
+        let row = sqlx::query(
+            "UPDATE runs SET origin = 'manual', requested_by = $1 \
+             WHERE id = (SELECT id FROM runs WHERE repository_id = $2 AND pr_number = $3 \
+             AND status = 'queued' ORDER BY id LIMIT 1) AND status = 'queued' RETURNING id",
+        )
+        .bind(requested_by)
+        .bind(repository)
+        .bind(pr_number)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|row| int(&row, "id")))
+    }
+
+    pub async fn start_run(&self, id: i64, now: i64) -> DbResult<String> {
+        let row = sqlx::query(
+            "UPDATE runs SET status = 'running', started_at = $1 WHERE id = $2 RETURNING origin",
+        )
+        .bind(now)
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(text(&row, "origin"))
     }
 
     pub async fn save_run_log(&self, id: i64, log: &str) -> DbResult<()> {

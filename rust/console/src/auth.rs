@@ -137,17 +137,29 @@ fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
         .map(|(_, value)| value)
 }
 
-fn session_cookie(state: &AppState, token: &str, max_age: i64) -> String {
+fn browser_cookie(state: &AppState, name: &str, token: &str, max_age: i64) -> String {
     let secure = if state.config.secure_cookies() {
         "; Secure"
     } else {
         ""
     };
-    format!("{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}")
+    format!("{name}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}")
 }
 
 fn encode(value: &str) -> String {
     utf8_percent_encode(value, NON_ALPHANUMERIC).to_string()
+}
+
+fn login_cookie_name(state: &AppState) -> &'static str {
+    if state.config.secure_cookies() {
+        "__Host-console_login"
+    } else {
+        "console_login"
+    }
+}
+
+fn login_key(login: &str, browser: &str) -> String {
+    sha256_hex(format!("{login}:{browser}").as_bytes())
 }
 
 /// The sign-in page, with the reason a previous attempt failed.
@@ -246,10 +258,11 @@ async fn start(State(state): State<AppState>) -> Result<Response, AppError> {
         }
     };
     let (login, nonce, verifier) = (random_token(24), random_token(24), random_token(48));
+    let browser = random_token(32);
     state.db.purge_expired(time::now()).await?;
     state
         .db
-        .save_login_state(&login, &nonce, &verifier, time::now())
+        .save_login_state(&login_key(&login, &browser), &nonce, &verifier, time::now())
         .await?;
     let separator = if provider.authorization_endpoint.contains('?') {
         '&'
@@ -267,17 +280,20 @@ async fn start(State(state): State<AppState>) -> Result<Response, AppError> {
         encode(&nonce),
         encode(&pkce_challenge(&verifier)),
     );
-    Ok(Redirect::to(&url).into_response())
+    let cookie = browser_cookie(&state, login_cookie_name(&state), &browser, LOGIN_SECONDS);
+    Ok(([(header::SET_COOKIE, cookie)], Redirect::to(&url)).into_response())
 }
 
 async fn callback(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AppError> {
     let AuthMode::Oidc(oidc) = &state.config.auth else {
         return Ok(Redirect::to("/").into_response());
     };
-    match sign_in(&state, oidc, &query).await? {
+    let login_cookie = login_cookie_name(&state);
+    match sign_in(&state, oidc, &query, cookie(&headers, login_cookie)).await? {
         Ok(user) => {
             let token = random_token(32);
             let now = time::now();
@@ -290,8 +306,13 @@ async fn callback(
                     now,
                 )
                 .await?;
-            let cookie = session_cookie(&state, &token, SESSION_SECONDS);
-            Ok(([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response())
+            let cookie = browser_cookie(&state, SESSION_COOKIE, &token, SESSION_SECONDS);
+            let expired = browser_cookie(&state, login_cookie, "", 0);
+            Ok((
+                [(header::SET_COOKIE, cookie), (header::SET_COOKIE, expired)],
+                Redirect::to("/"),
+            )
+                .into_response())
         }
         Err(error) => {
             eprintln!("auth:callback {error}");
@@ -306,6 +327,7 @@ async fn sign_in(
     state: &AppState,
     oidc: &OidcConfig,
     query: &HashMap<String, String>,
+    browser: Option<&str>,
 ) -> Result<Result<User, String>, AppError> {
     if let Some(error) = query.get("error") {
         let detail = query.get("error_description").unwrap_or(error);
@@ -318,9 +340,12 @@ async fn sign_in(
             "The sign-in response is incomplete. Start again.".into()
         ));
     };
+    let Some(browser) = browser.filter(|value| !value.is_empty()) else {
+        return Ok(Err("Start sign-in again in this browser.".into()));
+    };
     let Some((nonce, verifier)) = state
         .db
-        .take_login_state(login, time::now() - LOGIN_SECONDS)
+        .take_login_state(&login_key(login, browser), time::now() - LOGIN_SECONDS)
         .await?
     else {
         return Ok(Err(
@@ -440,8 +465,8 @@ fn validate_claims(
         return Err("The ID token carries no email. Add the `email` scope to OIDC_SCOPES and release the email claim for this client.".into());
     }
     // Team membership is granted by email, so an unverified one is refused.
-    if claims["email_verified"] == Value::Bool(false) {
-        return Err("The identity provider reports this email as unverified.".into());
+    if claims["email_verified"].as_bool() != Some(true) {
+        return Err("The identity provider did not confirm a verified email. Configure it to send email_verified: true.".into());
     }
     let name = ["name", "preferred_username"]
         .iter()
@@ -463,7 +488,7 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Res
             .delete_session(&sha256_hex(token.as_bytes()))
             .await?;
     }
-    let cleared = session_cookie(&state, "", 0);
+    let cleared = browser_cookie(&state, SESSION_COOKIE, "", 0);
     Ok(([(header::SET_COOKIE, cleared)], Redirect::to("/login")).into_response())
 }
 
@@ -480,6 +505,7 @@ mod tests {
             "nonce": "n-1",
             "sub": "user-7",
             "email": "Ann@Example.com",
+            "email_verified": true,
             "name": "Ann",
         })
     }
@@ -508,9 +534,11 @@ mod tests {
         assert!(altered("exp", json!(1000)).contains("expired"));
         assert!(altered("nonce", json!("n-2")).contains("sign-in attempt"));
         assert!(altered("email", json!("")).contains("email"));
-        assert!(altered("email_verified", json!(false)).contains("unverified"));
-        // A provider that does not report verification is taken at its word.
-        assert_eq!(altered("email_verified", json!(true)), "");
+        assert!(altered("email_verified", json!(false)).contains("verified email"));
+        assert!(altered("email_verified", json!("true")).contains("verified email"));
+        let mut missing = claims();
+        missing.as_object_mut().unwrap().remove("email_verified");
+        assert!(check(&missing).is_err());
     }
 
     #[test]
