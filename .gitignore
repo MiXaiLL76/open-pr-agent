@@ -7,3 +7,4 @@ rust/app/Cargo.lock
 .DS_Store
 site/
 TODO.md
+qodo/

@@ -14,14 +14,15 @@ PYTHON     ?= python3
 RUST_DIR   := rust
 TARGET_DIR := $(RUST_DIR)/target
 MANIFEST   := $(RUST_DIR)/Cargo.toml
-BINS       := pr_agent pr_agent_server
+BINS       := pr_agent pr_agent_server pr_agent_console
 
 IMAGE      ?= open-pr-agent
 TAG        ?= latest
 SITE_DIR   := site
+DOCS_ADDR  ?= localhost:8000
 
 .PHONY: help all build test format fmt lint check ci docker-build docker-push \
-        docs-install docs-serve docs-build run server doctor clean
+        docs-install docs-serve docs-build run server console doctor clean
 
 all: build
 
@@ -58,8 +59,8 @@ docker-push: ## Push the container image (IMAGE and TAG variables)
 docs-install: ## Install the docs builder
 	$(PYTHON) -m pip install -r requirements-docs.txt
 
-docs-serve: ## Serve the docs with live reload
-	$(ZENSICAL) serve
+docs-serve: ## Serve the docs with live reload (DOCS_ADDR=localhost:8000)
+	$(ZENSICAL) serve --dev-addr $(DOCS_ADDR)
 
 docs-build: ## Build the static docs site into site/
 	$(ZENSICAL) build --clean
@@ -70,6 +71,9 @@ run: build ## Run a review (PR_URL=... [COMMAND=review])
 
 server: build ## Run the webhook server
 	$(TARGET_DIR)/release/pr_agent_server
+
+console: build ## Run the web console (needs CONSOLE_* and OIDC_* variables)
+	CONSOLE_PR_AGENT_BINARY=$(TARGET_DIR)/release/pr_agent $(TARGET_DIR)/release/pr_agent_console
 
 doctor: build ## Check the engine (binary + model ping)
 	$(TARGET_DIR)/release/pr_agent doctor

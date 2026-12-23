@@ -38,6 +38,16 @@ pub struct KeyIssuesComponentLink {
     /// listed previous findings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_id: Option<String>,
+    /// The damage the defect does: `high`, `medium` or `low`. Optional, so
+    /// an answer without it still loads; dashboards treat a missing value as
+    /// unrated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<String>,
+    /// The kind of defect: `correctness`, `security`, `reliability`,
+    /// `performance`, `maintainability`, `observability`, `documentation`
+    /// or `testability`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
 }
 
 /// A previous finding the reviewer rechecked and found no longer applies.

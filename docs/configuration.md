@@ -31,6 +31,7 @@ have no effect.
 |---|---|---|
 | `inline_key_issues` | `false` | Keep findings in the summary. Set `PR_REVIEWER__INLINE_KEY_ISSUES=true` to post inline findings on GitHub. |
 | `full_repository_checkout` | `true` | Fetch the whole repository at the head for the agent's worktree. Needs HTTPS access to the git host with the API token; on failure, or when `false`, the worktree holds only the changed files. |
+| `skip_with_json_output` | `false` | With `--json-output` a review runs every time, so the artifact always holds a review. Set `PR_REVIEWER__SKIP_WITH_JSON_OUTPUT=true` when the caller keeps its own record: a run with nothing to review then makes no model call and writes `{"skipped": "<reason>"}` with the reason `head_already_reviewed`, `no_changes_since_last_review` or `no_changed_files`. |
 | `recheck_published_head` | `false` | Review a head that already has a published review again. Set `PR_REVIEWER__RECHECK_PUBLISHED_HEAD=true` for reviews a person asks for; automatic runs on an unchanged head stay a no-op. |
 | `num_max_findings` | `6` | Most new findings one review reports. Findings carried over from the previous review do not count. |
 | `extra_instructions` | `""` | Operator text appended to the review task |
@@ -82,6 +83,8 @@ rejected before any work starts.
 | `PR_URL` | explicit pull/merge request URL (container entrypoint) |
 | `COMMAND` | command to run (container entrypoint, default `review`) |
 | `PORT` | webhook server listen port (default 3000) |
+
+The web console has its own variables; see [Web console](console.md).
 
 On `pull_request` events the container entrypoint also turns
 `GITHUB_REPOSITORY` + `GITHUB_REF=refs/pull/<n>/merge` into a PR URL.

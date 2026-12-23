@@ -1,4 +1,5 @@
-# The open-pr-agent container: the Rust binaries, git, and the opencode engine.
+# The open-pr-agent container: the Rust binaries (CLI, webhook server, web
+# console), git, and the opencode engine.
 #
 # Build from the repository root:
 #   docker build -f Dockerfile -t open-pr-agent .
@@ -21,9 +22,11 @@ COPY rust/ rust/
 RUN --mount=type=cache,id=open-pr-agent-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=open-pr-agent-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=open-pr-agent-cargo-target,target=/build/rust/target,sharing=locked \
-    cargo build --release --manifest-path rust/Cargo.toml --bin pr_agent --bin pr_agent_server \
+    cargo build --release --manifest-path rust/Cargo.toml \
+        --bin pr_agent --bin pr_agent_server --bin pr_agent_console \
     && install -Dm755 rust/target/release/pr_agent /out/pr_agent \
-    && install -Dm755 rust/target/release/pr_agent_server /out/pr_agent_server
+    && install -Dm755 rust/target/release/pr_agent_server /out/pr_agent_server \
+    && install -Dm755 rust/target/release/pr_agent_console /out/pr_agent_console
 
 # ---- build: the optional review skill -----------------------------------------
 FROM node:22-bookworm-slim AS skill
@@ -82,6 +85,7 @@ RUN --mount=type=secret,id=corpca \
 COPY --from=skill /opt/pr-agent/skills /opt/pr-agent/skills
 COPY --from=build /out/pr_agent /usr/local/bin/pr_agent
 COPY --from=build /out/pr_agent_server /usr/local/bin/pr_agent_server
+COPY --from=build /out/pr_agent_console /usr/local/bin/pr_agent_console
 COPY rust/app/settings/opencode_defaults.json /root/.config/opencode/opencode.json
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh

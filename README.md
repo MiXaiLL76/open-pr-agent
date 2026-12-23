@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img src="docs/assets/logo-light.svg" alt="Open PR Agent" width="420">
+  </picture>
+</p>
+
 # open-pr-agent
 
 [![CI](https://github.com/MiXaiLL76/open-pr-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/MiXaiLL76/open-pr-agent/actions/workflows/ci.yml)
@@ -74,6 +81,7 @@ docker run --rm \
 - [Documentation site](https://mixaill76.github.io/open-pr-agent/) — rendered docs
 - [Configuration](https://mixaill76.github.io/open-pr-agent/configuration/) — all environment variables and keys
 - [Engine](https://mixaill76.github.io/open-pr-agent/engine/) — how opencode, the agent and sessions work
+- [Web console](https://mixaill76.github.io/open-pr-agent/console/) — self-hosted UI: sign-in, teams, repositories, findings
 - [Examples](https://mixaill76.github.io/open-pr-agent/examples/) — ready-to-use CI definitions
 - [Container package](https://github.com/MiXaiLL76/open-pr-agent/pkgs/container/open-pr-agent) — published images and tags
 - [Build from source](https://mixaill76.github.io/open-pr-agent/building/) — local development and custom images

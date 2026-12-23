@@ -332,6 +332,12 @@ fn parse(args: &[OsString]) -> Option<NativeCli> {
 }
 
 fn run(cli: &NativeCli, settings: &Settings) -> Option<ExitCode> {
+    // First of all: a review publishes inline comments and closes threads
+    // before its artifact is complete, so an unusable path must stop the run
+    // while nothing is published and no model call is paid for.
+    if let Err(error) = check_json_output(cli) {
+        return Some(fail(&error));
+    }
     if let Some(diff_file) = &cli.diff_file {
         if cli.command != "review" || cli.pr_url.is_some() {
             return None;
@@ -1802,12 +1808,18 @@ fn review_hosted(
         Err(error) => return fail(&format!("Failed to load previous review comments: {error}")),
     };
 
-    if ctx.files.is_empty() && cli.json_output.is_none() {
+    // `--json-output` asks for a review payload on every run, unless the
+    // caller accepts an artifact that says nothing was reviewed.
+    let must_review = cli.json_output.is_some()
+        && !settings
+            .bool("pr_reviewer", "skip_with_json_output")
+            .unwrap_or(false);
+    if ctx.files.is_empty() && !must_review {
         info(
             &prepare,
             "The pull request has no changed files; nothing to review",
         );
-        return ExitCode::SUCCESS;
+        return skip_review(cli, &ctx, "no_changed_files");
     }
 
     let previous = history.state.as_ref();
@@ -1817,12 +1829,12 @@ fn review_hosted(
     let recheck = settings
         .bool("pr_reviewer", "recheck_published_head")
         .unwrap_or(false);
-    if same_head && cli.json_output.is_none() && !recheck {
+    if same_head && !must_review && !recheck {
         info(
             &prepare,
             "The current head already has a published review; set PR_REVIEWER__RECHECK_PUBLISHED_HEAD=true to review it again",
         );
-        return ExitCode::SUCCESS;
+        return skip_review(cli, &ctx, "head_already_reviewed");
     }
     let delta = if let Some(state) = previous
         && valid_review_head(&ctx.head_sha)
@@ -1843,7 +1855,7 @@ fn review_hosted(
     };
     if delta.as_ref().is_some_and(|delta| delta.files.is_empty())
         && let (Some(previous), Some((id, report))) = (previous, history.summary.as_ref())
-        && cli.json_output.is_none()
+        && !must_review
     {
         if let Err(error) = verify_review_head(client, repo_full, &ctx) {
             return fail(&error);
@@ -1860,7 +1872,7 @@ fn review_hosted(
             return fail(&format!("Failed to advance the published review: {error}"));
         }
         info(&prepare, "No file changes since the last reviewed head");
-        return ExitCode::SUCCESS;
+        return skip_review(cli, &ctx, "no_changes_since_last_review");
     }
     // A requested artifact still needs a review payload when there is no patch.
     let delta = delta.filter(|delta| !delta.files.is_empty());
@@ -2165,6 +2177,12 @@ fn review_hosted(
         );
     }
 
+    // The artifact carries the reconciled state, so a reader that keeps its
+    // own record of findings learns their ids and which ones closed.
+    let finding_state = reconciled
+        .as_ref()
+        .map(|reconciled| finding_state_json(&ctx.head_sha, &state_findings, &reconciled.resolved));
+
     if let Some(reconciled) = &reconciled {
         if previous.is_some() {
             body.push_str("\n\n");
@@ -2181,7 +2199,17 @@ fn review_hosted(
         }
     }
 
-    write_json_output(cli, &review_json_payload(&complete_review, &usage));
+    let mut artifact = review_json_payload(&complete_review, &usage);
+    artifact["pull_request"] = pull_request_json(&ctx);
+    if let Some(finding_state) = finding_state {
+        artifact["finding_state"] = finding_state;
+    }
+    // Before the summary: a caller that cannot get the result must not find
+    // a review in the pull request that its own record does not have. The
+    // path was checked when the run started, so a failure here is rare.
+    if let Err(error) = write_json_output(cli, &artifact) {
+        return fail(&error);
+    }
     let summary_id = history.summary.as_ref().map(|(id, _)| *id);
     if let Err(error) = client.publish_review_summary(repo_full, ctx.number, summary_id, &body) {
         return fail(&format!("Failed to publish the review summary: {error}"));
@@ -2284,10 +2312,10 @@ fn describe_hosted(
         .and_then(|v| v.as_str())
         .unwrap_or(&ctx.title);
     let body = describe_body(&ctx, &data);
-    write_json_output(
-        cli,
-        &describe_json_payload(&ctx.body, &data, &completion.usage),
-    );
+    let artifact = describe_json_payload(&ctx.body, &data, &completion.usage);
+    if let Err(error) = write_json_output(cli, &artifact) {
+        return fail(&error);
+    }
     client.update_description(repo_full, ctx.number, title, &body);
     client.create_comment(
         repo_full,
@@ -2441,7 +2469,9 @@ fn run_plain_diff(diff_file: &str, cli: &NativeCli, settings: &Settings) -> Opti
         .bool("pr_reviewer", "enable_intro_text")
         .unwrap_or(false);
     let markdown = render_review_markdown(&review_value, true, intro);
-    write_json_output(cli, &review_json_payload(&complete_review, &usage));
+    if let Err(error) = write_json_output(cli, &review_json_payload(&complete_review, &usage)) {
+        return Some(fail(&error));
+    }
     println!("{markdown}");
     Some(ExitCode::SUCCESS)
 }
@@ -3027,13 +3057,137 @@ fn strip_header(markdown: &str) -> String {
 
 /// The `--json-output` artifact: `json.dumps(payload, indent=2) + "\n"`, key
 /// order preserved (`write_review_json_output` in the original).
-fn write_json_output(cli: &NativeCli, payload: &Json) {
-    let Some(path) = &cli.json_output else { return };
+///
+/// A caller that asked for the artifact acts on it, so a file that cannot be
+/// written fails the run instead of passing as a result nobody received.
+fn write_json_output(cli: &NativeCli, payload: &Json) -> Result<(), String> {
+    let Some(path) = &cli.json_output else {
+        return Ok(());
+    };
     let text = format!(
         "{}\n",
         serde_json::to_string_pretty(payload).unwrap_or_default()
     );
-    let _ = std::fs::write(path, text);
+    // Written beside the target and moved into place, so a reader never
+    // finds half a file.
+    let (mut file, partial) =
+        create_partial(path, false).map_err(|error| json_output_error(path, &error))?;
+    std::io::Write::write_all(&mut file, text.as_bytes())
+        .and_then(|()| file.sync_all())
+        .and_then(|()| {
+            drop(file);
+            std::fs::rename(&partial, path)
+        })
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&partial);
+            json_output_error(path, &error)
+        })
+}
+
+/// Create a new, empty file in the artifact's directory, so that moving it
+/// into place is atomic. The name is this run's own and the file is never
+/// opened if it exists, so neither a file someone keeps there nor another
+/// run writing the same artifact is touched.
+///
+/// The name is short and does not come from the artifact's name, so an
+/// artifact name at the file system's length limit still gets a temporary
+/// file. With `as_long_as_target` the name is padded to the byte length of
+/// the artifact's name instead: creating it shows that a name of that
+/// length is accepted there, without touching the artifact itself.
+fn create_partial(
+    path: &str,
+    as_long_as_target: bool,
+) -> std::io::Result<(std::fs::File, std::path::PathBuf)> {
+    let target = std::path::Path::new(path);
+    let directory = match target.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => std::path::Path::new("."),
+    };
+    let target_name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.subsec_nanos());
+    let mut taken = None;
+    for attempt in 0..16 {
+        let mut name = format!(".pr-agent-{}-{nanos}-{attempt}.partial", std::process::id());
+        if as_long_as_target && target_name.len() > name.len() {
+            let room = target_name.len() - name.len();
+            let mut kept = room;
+            while !target_name.is_char_boundary(kept) {
+                kept -= 1;
+            }
+            name = format!("{}{}{name}", &target_name[..kept], "x".repeat(room - kept));
+        }
+        let partial = directory.join(name);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&partial)
+        {
+            Ok(file) => return Ok((file, partial)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => taken = Some(error),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(taken.unwrap_or_else(|| std::io::Error::other("no free temporary file name")))
+}
+
+fn json_output_error(path: &str, error: &std::io::Error) -> String {
+    format!(
+        "Failed to write the JSON artifact to {path}: {error}. \
+         Point --json-output at a file in an existing, writable directory."
+    )
+}
+
+/// Check that the artifact can be written where `--json-output` points: the
+/// directory takes a new file, and a name as long as the artifact's.
+fn check_json_output(cli: &NativeCli) -> Result<(), String> {
+    let Some(path) = &cli.json_output else {
+        return Ok(());
+    };
+    // A path that ends in a separator, `.` or `..` names a directory even
+    // when nothing exists there yet. The probe below would pass, since it
+    // only needs the parent, and the artifact would fail at the very end.
+    let last = path
+        .rsplit(std::path::is_separator)
+        .next()
+        .unwrap_or_default();
+    if matches!(last, "" | "." | "..") || std::path::Path::new(path).is_dir() {
+        return Err(format!(
+            "Failed to write the JSON artifact to {path}: it names a directory, not a file. \
+             Point --json-output at a file in an existing, writable directory."
+        ));
+    }
+    create_partial(path, true)
+        .and_then(|(file, partial)| {
+            drop(file);
+            std::fs::remove_file(&partial)
+        })
+        .map_err(|error| json_output_error(path, &error))
+}
+
+/// The pull request an artifact is about.
+fn pull_request_json(ctx: &PrContext) -> Json {
+    json!({
+        "number": ctx.number,
+        "title": ctx.title,
+        "author": ctx.author,
+        "html_url": ctx.html_url,
+        "head_sha": ctx.head_sha,
+    })
+}
+
+/// End a run that had nothing to review. A requested artifact says so, which
+/// lets its reader tell a skip from a result that was lost.
+fn skip_review(cli: &NativeCli, ctx: &PrContext, reason: &str) -> ExitCode {
+    let artifact = json!({"skipped": reason, "pull_request": pull_request_json(ctx)});
+    match write_json_output(cli, &artifact) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => fail(&error),
+    }
 }
 
 /// Usage block shared by both commands' artifacts, from the agent's reported
@@ -3064,6 +3218,20 @@ fn review_json_payload(review: &Yaml, usage: &RunUsage) -> Json {
         }),
     );
     Json::Object(payload)
+}
+
+/// The findings after reconciliation with the previous review: the open ones
+/// with their stable ids, and the ids that closed in this run with the reason.
+fn finding_state_json(head: &str, open: &[Yaml], resolved: &[(Yaml, String)]) -> Json {
+    let resolved: Vec<Json> = resolved
+        .iter()
+        .map(|(finding, reason)| json!({"id": finding_id(finding), "reason": reason}))
+        .collect();
+    json!({
+        "head": head,
+        "open": open.iter().map(yaml_to_json).collect::<Vec<Json>>(),
+        "resolved": resolved,
+    })
 }
 
 /// Describe artifact: user description, title, then the model's sections in
@@ -3281,7 +3449,12 @@ fn previous_findings_listing(previous: &ReviewState, history: &ReviewHistory) ->
 /// The operator's review settings, spelled out for the reviewer.
 fn review_requirements(settings: &Settings) -> String {
     let enabled = |key: &str| settings.bool("pr_reviewer", key).unwrap_or(false);
-    let mut requirements = String::new();
+    // Findings lists and dashboards sort and count by these two fields.
+    let mut requirements = String::from(
+        "For every finding set severity to high, medium or low by the damage the defect does, \
+and category to one of correctness, security, reliability, performance, maintainability, \
+observability, documentation, testability.\n",
+    );
     if let Some(limit) = settings
         .get("pr_reviewer", "num_max_findings")
         .and_then(|value| value.as_integer())

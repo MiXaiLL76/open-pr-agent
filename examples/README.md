@@ -8,6 +8,7 @@ Ready-to-use CI definitions for the Rust build.
 | [github-workflow-commands.yml](github-workflow-commands.yml) | GitHub, `issue_comment` | `/review`, `/describe`, `/ask <question>` in PR comments |
 | [gitlab-ci-review.yml](gitlab-ci-review.yml) | GitLab CI, `merge_request_event` | auto-review every MR push |
 | [gitlab-webhook-compose.yml](gitlab-webhook-compose.yml) | GitLab webhook | long-running `pr_agent_server` reacting to MR events |
+| [console-compose.yml](console-compose.yml) | GitHub and GitLab webhooks | the web console: sign-in, teams, repositories, findings |
 
 All assume a self-hosted Linux runner with Docker and use the
 [published GHCR image](https://github.com/MiXaiLL76/open-pr-agent/pkgs/container/open-pr-agent) by default.

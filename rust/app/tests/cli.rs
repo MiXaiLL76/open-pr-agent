@@ -713,6 +713,38 @@ printf '{"type":"text","part":{"type":"text","text":"%s"}}\n' "$escaped"
     assert_eq!(same.code, 0, "{}{}", same.stdout, same.stderr);
     assert!(same.stdout.contains("already has a published review"));
 
+    // A caller that keeps its own record asks for an artifact on every run.
+    // It still gets the skip, written down so it is not taken for a lost
+    // result, and the summary stays as it was.
+    let artifact_dir = std::env::temp_dir().join("pr-agent-tests/skip-artifact");
+    std::fs::create_dir_all(&artifact_dir).unwrap();
+    let artifact = artifact_dir.join("review.json");
+    let _ = std::fs::remove_file(&artifact);
+    let before_skip = summary.lock().unwrap().clone();
+    let recorded = run(
+        &[
+            "--pr_url",
+            "https://github.com/org/repo/pull/123",
+            "--json-output",
+            artifact.to_str().unwrap(),
+            "review",
+        ],
+        &[
+            ("GITHUB__BASE_URL", &base_url),
+            ("GITHUB__USER_TOKEN", "stub-token"),
+            ("GITHUB__AGENT_LOGIN", "review-bot"),
+            ("OPENCODE__BINARY", engine.to_str().unwrap()),
+            ("PR_REVIEWER__SKIP_WITH_JSON_OUTPUT", "true"),
+        ],
+        None,
+    );
+    assert_eq!(recorded.code, 0, "{}{}", recorded.stdout, recorded.stderr);
+    assert!(recorded.stdout.contains("already has a published review"));
+    let written = std::fs::read_to_string(&artifact).expect("skip artifact");
+    assert!(written.contains("\"skipped\": \"head_already_reviewed\""));
+    assert!(written.contains(&format!("\"head_sha\": \"{AFTER}\"")));
+    assert_eq!(*summary.lock().unwrap(), before_skip);
+
     // A requested recheck reviews the published head again and keeps the
     // findings the reviewer did not rule on.
     let recheck = run(
@@ -853,6 +885,204 @@ fn review_writes_json_artifact() {
     let artifact = std::fs::read_to_string(&artifact).expect("json artifact");
     assert!(artifact.contains("\"review\""));
     assert!(artifact.contains("\"total_tokens\": 30"));
+    // The console builds its pull request and findings records from these.
+    assert!(artifact.contains("\"pull_request\""));
+    assert!(artifact.contains("\"head_sha\""));
+}
+
+#[test]
+fn review_fails_when_the_json_artifact_cannot_be_written() {
+    let (port, log) = spawn_server(Arc::new(github_respond));
+    let dir = std::env::temp_dir().join("pr-agent-tests/json-artifact-lost");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = run(
+        &[
+            "--pr_url",
+            "https://github.com/org/repo/pull/123",
+            "--json-output",
+            "no-such-directory/review.json",
+            "review",
+        ],
+        &[
+            ("GITHUB__USER_TOKEN", "stub-token"),
+            ("GITHUB__BASE_URL", &format!("http://127.0.0.1:{port}")),
+            (
+                "OPENCODE__BINARY",
+                engine_stub("json-lost").to_str().unwrap(),
+            ),
+            // Inline comments and thread closures happen before the artifact
+            // is complete, so they are the side effects to rule out.
+            ("PR_REVIEWER__INLINE_KEY_ISSUES", "true"),
+        ],
+        Some(&dir),
+    );
+    assert_eq!(out.code, 1, "stdout:\n{}", out.stdout);
+    assert!(
+        out.stderr.contains("Failed to write the JSON artifact"),
+        "{}",
+        out.stderr
+    );
+    // The run stops before it touches the pull request: no summary, no
+    // inline comment, no thread closure, not even a read.
+    let requests = log.lock().unwrap();
+    assert!(requests.is_empty(), "{:?}", *requests);
+    assert!(!out.stdout.contains("Starting OpenCode review"));
+}
+
+#[test]
+fn an_artifact_path_that_names_a_directory_stops_the_run_early() {
+    let (port, log) = spawn_server(Arc::new(github_respond));
+    let dir = std::env::temp_dir().join("pr-agent-tests/json-artifact-directory");
+    std::fs::create_dir_all(dir.join("existing")).unwrap();
+    // Nothing exists at the first three, so only the spelling says that
+    // they are directories; the parent would take a file.
+    for path in ["review.json/", "missing/.", "missing/..", "existing", "."] {
+        let out = run(
+            &[
+                "--pr_url",
+                "https://github.com/org/repo/pull/123",
+                "--json-output",
+                path,
+                "review",
+            ],
+            &[
+                ("GITHUB__USER_TOKEN", "stub-token"),
+                ("GITHUB__BASE_URL", &format!("http://127.0.0.1:{port}")),
+                (
+                    "OPENCODE__BINARY",
+                    engine_stub("json-directory").to_str().unwrap(),
+                ),
+                ("PR_REVIEWER__INLINE_KEY_ISSUES", "true"),
+            ],
+            Some(&dir),
+        );
+        assert_eq!(out.code, 1, "{path}: {}", out.stdout);
+        assert!(
+            out.stderr.contains("names a directory, not a file"),
+            "{path}: {}",
+            out.stderr
+        );
+    }
+    // No run got as far as reading the pull request.
+    assert!(log.lock().unwrap().is_empty());
+    assert!(!dir.join("review.json").exists());
+}
+
+#[test]
+fn the_artifact_name_may_be_as_long_as_the_file_system_allows() {
+    let (port, log) = spawn_server(Arc::new(github_respond));
+    let dir = std::env::temp_dir().join("pr-agent-tests/json-artifact-long-name");
+    std::fs::create_dir_all(&dir).unwrap();
+    let review = |name: &str| {
+        run(
+            &[
+                "--pr_url",
+                "https://github.com/org/repo/pull/123",
+                "--json-output",
+                name,
+                "review",
+            ],
+            &[
+                ("GITHUB__USER_TOKEN", "stub-token"),
+                ("GITHUB__BASE_URL", &format!("http://127.0.0.1:{port}")),
+                (
+                    "OPENCODE__BINARY",
+                    engine_stub("json-long-name").to_str().unwrap(),
+                ),
+            ],
+            Some(&dir),
+        )
+    };
+
+    // The longest file name differs between file systems, so it is measured.
+    let fits = |length: usize| {
+        let probe = dir.join("p".repeat(length));
+        let created = std::fs::write(&probe, "").is_ok();
+        let _ = std::fs::remove_file(&probe);
+        created
+    };
+    let limit = (32..=255)
+        .rev()
+        .find(|length| fits(*length))
+        .expect("the test directory takes file names");
+
+    // One byte over the limit: the run stops before it reads or publishes
+    // anything.
+    if !fits(limit + 1) {
+        let too_long = format!("{}.json", "a".repeat(limit + 1 - 5));
+        let refused = review(&too_long);
+        assert_eq!(
+            refused.code, 1,
+            "stdout:
+{}",
+            refused.stdout
+        );
+        assert!(
+            refused.stderr.contains("Failed to write the JSON artifact"),
+            "{}",
+            refused.stderr
+        );
+        assert!(log.lock().unwrap().is_empty());
+    }
+
+    // Exactly at the limit: the temporary file has its own short name.
+    let longest = format!("{}.json", "a".repeat(limit - 5));
+    let _ = std::fs::remove_file(dir.join(&longest));
+    let out = review(&longest);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let written = std::fs::read_to_string(dir.join(&longest)).expect("json artifact");
+    assert!(written.contains("\"review\""));
+}
+
+#[test]
+fn review_with_inline_comments_writes_the_artifact_in_one_piece() {
+    let (port, log) = spawn_server(Arc::new(github_respond));
+    let dir = std::env::temp_dir().join("pr-agent-tests/json-artifact-inline");
+    std::fs::create_dir_all(&dir).unwrap();
+    let artifact = dir.join("review.json");
+    let _ = std::fs::remove_file(&artifact);
+    // A file someone keeps beside the artifact, under the name a fixed
+    // temporary file would have taken.
+    let neighbour = dir.join("review.json.partial");
+    std::fs::write(&neighbour, "keep me").unwrap();
+    let out = run(
+        &[
+            "--pr_url",
+            "https://github.com/org/repo/pull/123",
+            "--json-output",
+            "review.json",
+            "review",
+        ],
+        &[
+            ("GITHUB__USER_TOKEN", "stub-token"),
+            ("GITHUB__BASE_URL", &format!("http://127.0.0.1:{port}")),
+            (
+                "OPENCODE__BINARY",
+                engine_stub("json-inline").to_str().unwrap(),
+            ),
+            ("PR_REVIEWER__INLINE_KEY_ISSUES", "true"),
+        ],
+        Some(&dir),
+    );
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let written = std::fs::read_to_string(&artifact).expect("json artifact");
+    assert!(written.contains("\"review\""));
+    // The neighbour is untouched, and the run's own temporary files do not
+    // stay behind.
+    assert_eq!(std::fs::read_to_string(&neighbour).unwrap(), "keep me");
+    let left: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".partial"))
+        .collect();
+    assert_eq!(left, ["review.json.partial"]);
+    assert!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .any(|(method, path, _)| method == "POST"
+                && path == "/repos/org/repo/issues/123/comments")
+    );
 }
 
 #[test]
