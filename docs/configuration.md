@@ -48,8 +48,8 @@ have no effect.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `ignore_pr_title` | `["^\\[Auto\\]"]` | Extended regular expressions matched against the title. |
-| `ignore_pr_source_branches`, `ignore_pr_target_branches` | `[]` | Extended regular expressions matched against branch names. |
+| `ignore_pr_title` | `["^\\[Auto\\]"]` | Rust regular expressions matched against the title. |
+| `ignore_pr_source_branches`, `ignore_pr_target_branches` | `[]` | Rust regular expressions matched against branch names. |
 | `ignore_pr_authors` | `[]` | Case-insensitive exact author matches. |
 | `ignore_pr_labels` | `[]` | Skip requests with any listed label. |
 | `include_pr_labels` | `[]` | If populated, require at least one listed label. |
@@ -130,7 +130,9 @@ threads in the repository. The publishing token still owns the bot's comments.
 The resolver credential stays outside the OpenCode environment.
 
 The summary lists files with no successful OpenCode read event in the review
-scope. JSON includes the files opened, the files without a recorded read, the
+scope. Deleted files, binary patches and entries with neither a text patch nor
+reported line changes are excluded. JSON includes the files opened, the files
+without a recorded read, the
 completion status and, on review failure, the error. A recorded read can cover
 only part of a file. Incremental runs measure the files selected for that run.
 

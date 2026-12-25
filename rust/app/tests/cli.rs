@@ -1673,6 +1673,70 @@ printf '{{"type":"text","part":{{"type":"text","text":"%s"}}}}\n' "$escaped"
     (out, requests, published)
 }
 
+#[test]
+fn same_head_retry_preserves_summary_and_forgets_deleted_comment() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    const HEAD: &str = "6666666666666666666666666666666666666666";
+    let state = URL_SAFE_NO_PAD.encode(
+        serde_json::json!({
+            "head": HEAD, "findings": [],
+            "pending_closures": [{"comment":201, "note":"", "replied":true}]
+        })
+        .to_string(),
+    );
+    let (port, log) = spawn_server(Arc::new(move |method, path, body| {
+        if method == "GET" && path == "/repos/org/repo/pulls/123" {
+            return (200, GH_PR.replace("abc123", HEAD));
+        }
+        if method == "GET" && path.contains("/issues/123/comments?") {
+            let body = format!(
+                "## PR Reviewer Guide 🔍\n\n<!-- pr-agent:review:full -->\n\nreport\n\n<!-- pr-agent:review:state:v1:{state} -->"
+            );
+            return (
+                200,
+                serde_json::json!([{"id":101,"user":{"login":"review-bot"},"body":body}])
+                    .to_string(),
+            );
+        }
+        github_respond(method, path, body)
+    }));
+    let out = run(
+        &["--pr_url", "https://github.com/org/repo/pull/123", "review"],
+        &[
+            ("GITHUB__USER_TOKEN", "stub-token"),
+            ("GITHUB__BASE_URL", &format!("http://127.0.0.1:{port}")),
+            ("GITHUB__AGENT_LOGIN", "review-bot"),
+            (
+                "OPENCODE__BINARY",
+                engine_stub("retry-deleted").to_str().unwrap(),
+            ),
+        ],
+        None,
+    );
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let requests = log.lock().unwrap();
+    let (_, _, payload) = requests
+        .iter()
+        .find(|(method, path, _)| {
+            method == "PATCH" && path == "/repos/org/repo/issues/comments/101"
+        })
+        .unwrap();
+    let payload: serde_json::Value = serde_json::from_str(payload).unwrap();
+    let body = payload["body"].as_str().unwrap();
+    assert!(body.starts_with("## PR Reviewer Guide 🔍\n\n<!-- pr-agent:review:full -->\n\nreport"));
+    let encoded = body
+        .rsplit_once("<!-- pr-agent:review:state:v1:")
+        .unwrap()
+        .1;
+    let state: serde_json::Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(encoded.strip_suffix(" -->").unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(state.get("pending_closures").is_none());
+}
+
 const THREAD_REPLY: &str = "/repos/org/repo/pulls/123/comments/201/replies";
 
 fn stored_inline_finding() -> serde_json::Value {

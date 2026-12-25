@@ -584,17 +584,32 @@ impl OpenCodeHandler {
                 let mut reply = parse_agent_events(&output.stdout, review_destination.is_none())?;
                 reply.usage.elapsed_ms =
                     started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
+                let canonical_worktree = worktree.canonicalize().ok();
                 reply.usage.opened_files = reply
                     .usage
                     .opened_files
                     .into_iter()
                     .filter_map(|path| {
-                        let path = if path.is_absolute() {
-                            path.strip_prefix(worktree).ok()?.to_path_buf()
+                        let relative = if path.is_absolute() {
+                            path.strip_prefix(worktree)
+                                .map(Path::to_path_buf)
+                                .ok()
+                                .or_else(|| {
+                                    let canonical = path.canonicalize().unwrap_or(path);
+                                    canonical
+                                        .strip_prefix(canonical_worktree.as_deref()?)
+                                        .ok()
+                                        .map(Path::to_path_buf)
+                                })?
                         } else {
                             path
                         };
-                        Some(path.components().collect())
+                        Some(
+                            relative
+                                .components()
+                                .filter(|part| *part != std::path::Component::CurDir)
+                                .collect(),
+                        )
                     })
                     .collect();
                 Ok(reply)

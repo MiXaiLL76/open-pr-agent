@@ -895,6 +895,7 @@ struct ReviewHistory {
     summary: Option<(i64, String)>,
     state: Option<ReviewState>,
     inline: Vec<PreviousInline>,
+    listed_inline_ids: Option<std::collections::BTreeSet<i64>>,
     /// What people wrote on the pull request since the last review.
     remarks: Vec<Remark>,
 }
@@ -1094,6 +1095,12 @@ impl ReviewHistory {
         {
             body.truncate(visible.trim_end().len());
         }
+        let listed_inline_ids = Some(
+            inline
+                .iter()
+                .filter_map(|comment| comment["id"].as_i64())
+                .collect(),
+        );
         let inline: Vec<PreviousInline> = inline
             .iter()
             .filter(|comment| owned(comment) && comment["in_reply_to_id"].is_null())
@@ -1133,6 +1140,7 @@ impl ReviewHistory {
             summary,
             state,
             inline,
+            listed_inline_ids,
             remarks,
         }
     }
@@ -1281,6 +1289,7 @@ impl HostClient<'_> {
                 let notes = client.get_notes(repo, number)?;
                 let mut inline = Vec::new();
                 let mut threads = Vec::new();
+                let mut listed_inline_ids = None;
                 if settings
                     .bool("pr_reviewer", "inline_key_issues")
                     .unwrap_or(false)
@@ -1295,6 +1304,14 @@ impl HostClient<'_> {
                 {
                     match client.discussions(repo, number) {
                         Ok(discussions) => {
+                            listed_inline_ids = Some(
+                                discussions
+                                    .iter()
+                                    .filter_map(|discussion| {
+                                        discussion.pointer("/notes/0/id").and_then(Json::as_i64)
+                                    })
+                                    .collect(),
+                            );
                             for discussion in discussions {
                                 let (Some(thread), Some(notes)) =
                                     (discussion["id"].as_str(), discussion["notes"].as_array())
@@ -1348,6 +1365,7 @@ impl HostClient<'_> {
                         require_association: false,
                     },
                 );
+                history.listed_inline_ids = listed_inline_ids;
                 history.apply_threads(threads, &login);
                 Ok(history)
             }
@@ -1398,7 +1416,13 @@ impl HostClient<'_> {
                 .iter()
                 .find(|comment| comment.id == closure.comment)
             else {
-                pending.push(closure);
+                if history
+                    .listed_inline_ids
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(&closure.comment))
+                {
+                    pending.push(closure);
+                }
                 continue;
             };
             if comment.resolved {
@@ -1720,12 +1744,12 @@ fn skip_automatic_review(
     cli: &NativeCli,
     settings: &Settings,
     metadata: (bool, bool, &str, &str, &str, &str, &[String]),
-) -> Result<bool, String> {
+) -> bool {
     let ci_review = std::env::var("GITHUB_EVENT_NAME")
         .is_ok_and(|event| matches!(event.as_str(), "pull_request" | "pull_request_target"))
         || std::env::var("CI_PIPELINE_SOURCE").is_ok_and(|source| source == "merge_request_event");
     if cli.command != "review" || cli.no_publish || !(cli.automatic || ci_review) {
-        return Ok(false);
+        return false;
     }
     let (draft, bot, author, title, source, target, labels) = metadata;
     let values = |key| {
@@ -1754,7 +1778,7 @@ fn skip_automatic_review(
             break;
         }
         for pattern in values(key) {
-            if matches_review_pattern(pattern, value)? {
+            if matches_review_pattern(key, pattern, value) {
                 skipped = true;
                 break;
             }
@@ -1763,30 +1787,22 @@ fn skip_automatic_review(
     if skipped {
         println!("Automatic review skipped by pull request filters.");
     }
-    Ok(skipped)
+    skipped
 }
 
-fn matches_review_pattern(pattern: &str, value: &str) -> Result<bool, String> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
-    let mut child = Command::new("grep")
-        .args(["-E", "-q", "-e", pattern])
-        .stdin(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("Cannot apply review filters: {error}"))?;
-    let input = child
-        .stdin
-        .take()
-        .ok_or("Could not open filter input")?
-        .write_all(format!("{value}\n").as_bytes());
-    let status = child
-        .wait()
-        .map_err(|error| format!("Cannot apply review filters: {error}"))?;
-    match status.code() {
-        Some(0) => Ok(true),
-        Some(1) if input.is_ok() => Ok(false),
-        _ => Err(format!("Cannot apply review filter pattern {pattern:?}")),
+fn matches_review_pattern(key: &str, pattern: &str, value: &str) -> bool {
+    match regex::Regex::new(pattern) {
+        Ok(regex) => regex.is_match(value),
+        Err(error) => {
+            warning(
+                &Loc {
+                    module: "pipeline",
+                    func: "review_filters",
+                },
+                &format!("Ignoring invalid config.{key} pattern {pattern:?}: {error}"),
+            );
+            false
+        }
     }
 }
 
@@ -1807,7 +1823,7 @@ fn run_hosted(
             ));
         }
     };
-    match skip_automatic_review(
+    if skip_automatic_review(
         cli,
         settings,
         (
@@ -1820,9 +1836,7 @@ fn run_hosted(
             &pr.labels,
         ),
     ) {
-        Ok(true) => return ExitCode::SUCCESS,
-        Ok(false) => {}
-        Err(error) => return fail(&error),
+        return ExitCode::SUCCESS;
     }
     if cli
         .review_head
@@ -1864,7 +1878,7 @@ fn run_hosted_gitlab(
     let Ok(mr) = gitlab.get_merge_request(project, number) else {
         return fail("Failed to get git provider");
     };
-    match skip_automatic_review(
+    if skip_automatic_review(
         cli,
         settings,
         (
@@ -1877,9 +1891,7 @@ fn run_hosted_gitlab(
             &mr.labels,
         ),
     ) {
-        Ok(true) => return ExitCode::SUCCESS,
-        Ok(false) => {}
-        Err(error) => return fail(&error),
+        return ExitCode::SUCCESS;
     }
     if cli
         .review_head
@@ -2129,15 +2141,34 @@ fn verify_findings(
         .chat_completion(&prompt, &format!("{session}-verify"), &[])
         .map_err(|error| format!("Failed to verify review findings: {error}"))?;
     usage.merge(result.usage);
-    let response: Json = serde_json::from_str(result.text.trim())
-        .map_err(|error| format!("Invalid finding verification response: {error}"))?;
-    let verdicts = response["confirmed"]
-        .as_array()
-        .filter(|verdicts| verdicts.len() == issues.len() && verdicts.iter().all(Json::is_boolean))
-        .ok_or("Finding verification must return one boolean verdict per candidate")?;
-    let mut verdicts = verdicts.iter();
-    issues.retain(|_| verdicts.next().and_then(Json::as_bool) == Some(true));
+    if let Some(verdicts) = verification_verdicts(&result.text, issues.len()) {
+        let mut verdicts = verdicts.into_iter();
+        issues.retain(|_| verdicts.next() == Some(true));
+    } else {
+        warning(
+            &Loc {
+                module: "pipeline",
+                func: "verify_findings",
+            },
+            "Finding verification returned no valid verdicts; keeping the original findings",
+        );
+    }
     Ok(())
+}
+
+fn verification_verdicts(text: &str, count: usize) -> Option<Vec<bool>> {
+    text.match_indices('{').find_map(|(start, _)| {
+        let response = serde_json::Deserializer::from_str(&text[start..])
+            .into_iter::<Json>()
+            .next()?
+            .ok()?;
+        let verdicts: Vec<bool> = response["confirmed"]
+            .as_array()?
+            .iter()
+            .map(Json::as_bool)
+            .collect::<Option<_>>()?;
+        (verdicts.len() == count).then_some(verdicts)
+    })
 }
 
 fn review_hosted(
@@ -2190,22 +2221,24 @@ fn review_hosted(
         .bool("pr_reviewer", "recheck_published_head")
         .unwrap_or(false);
     if same_head && cli.json_output.is_none() && !recheck {
-        if let (Some(state), Some((summary_id, body))) = (previous, history.summary.as_ref())
-            && !state.pending_closures.is_empty()
+        if let (Some(previous), Some((summary_id, body))) = (previous, history.summary.as_ref())
+            && !previous.pending_closures.is_empty()
         {
-            let mut state = state.clone();
+            let mut state = previous.clone();
             state.pending_closures = client.close_inline_threads(
                 repo_full,
                 ctx.number,
                 state.pending_closures,
                 &history,
             );
-            let mut body = body.clone();
-            state.append_to(&mut body);
-            if let Err(error) =
-                client.publish_review_summary(repo_full, ctx.number, Some(*summary_id), &body)
-            {
-                return fail(&format!("Failed to save retried thread closures: {error}"));
+            if previous.pending_closures != state.pending_closures {
+                let mut body = format!("{REVIEW_HEADING}\n\n{REVIEW_MARKER}\n\n{body}");
+                state.append_to(&mut body);
+                if let Err(error) =
+                    client.publish_review_summary(repo_full, ctx.number, Some(*summary_id), &body)
+                {
+                    return fail(&format!("Failed to save retried thread closures: {error}"));
+                }
             }
         }
 
@@ -3585,9 +3618,19 @@ fn usage_json(usage: &RunUsage) -> Json {
 
 /// Review artifact: the complete review (pre-reorder, pre-prune) plus usage
 /// and coverage, matching the original's structured-data snapshot.
+fn is_coverage_file(file: &DiffFile) -> bool {
+    file.edit_type != "DELETED"
+        && !file.patch.lines().any(|line| {
+            line == "GIT binary patch" || (line.starts_with("Binary files ") && line.ends_with(" differ"))
+        })
+        // Hosted providers commonly omit the patch and line counts for binary changes.
+        && !(file.patch.is_empty() && file.plus_lines == 0 && file.minus_lines == 0)
+}
+
 fn unopened_files<'a>(files: &[&'a DiffFile], usage: &RunUsage) -> Vec<&'a str> {
     files
         .iter()
+        .filter(|file| is_coverage_file(file))
         .map(|file| file.filename.as_str())
         .filter(|path| !usage.opened_files.contains(std::path::Path::new(path)))
         .collect()
@@ -3614,7 +3657,7 @@ fn review_json_payload(
                 None => "partial",
             },
             "error": failure,
-            "files_opened": files.iter().map(|file| file.filename.as_str())
+            "files_opened": files.iter().filter(|file| is_coverage_file(file)).map(|file| file.filename.as_str())
                 .filter(|path| usage.opened_files.contains(std::path::Path::new(path)))
                 .collect::<Vec<_>>(),
             "files_not_reviewed": unopened,
@@ -3704,13 +3747,12 @@ fn fail(message: &str) -> ExitCode {
 }
 
 fn has_git_root() -> bool {
-    use std::process::{Command, Stdio};
-    Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    std::env::current_dir().is_ok_and(|cwd| {
+        cwd.ancestors().any(|directory| {
+            let git = directory.join(".git");
+            git.is_file() || git.join("HEAD").is_file()
+        })
+    })
 }
 
 // ---- prompts ---------------------------------------------------------------
@@ -4173,6 +4215,29 @@ mod tests {
             parse_github_url("https://github.com/org/repo/issues/1"),
             None
         );
+    }
+
+    #[test]
+    fn verification_accepts_wrapped_json_and_requires_complete_verdicts() {
+        assert_eq!(
+            verification_verdicts("Results:\n```json\n{\"confirmed\": [true, false]}\n```", 2),
+            Some(vec![true, false])
+        );
+        assert_eq!(verification_verdicts(r#"{"confirmed": [true]}"#, 2), None);
+        assert_eq!(
+            verification_verdicts(r#"{"confirmed": ["false", true]}"#, 2),
+            None
+        );
+    }
+
+    #[test]
+    fn review_filters_support_rust_regex_and_skip_invalid_patterns() {
+        assert!(matches_review_pattern(
+            "ignore_pr_title",
+            r"^\d+-wip",
+            "42-wip"
+        ));
+        assert!(!matches_review_pattern("ignore_pr_title", "[", "42-wip"));
     }
 
     #[test]
