@@ -137,3 +137,19 @@ only part of a file. Incremental runs measure the files selected for that run.
 The review MCP server exposes bounded Git history, blame and literal search
 commands. Set `OPENCODE__HISTORY_DEPTH` to deepen a hosted checkout from the
 default of 1, up to 200 commits. Patch-only checkouts contain synthetic history.
+
+## Local review evaluation
+
+Use `--no-publish --review-head SHA --json-output PATH` before `review`
+to generate a full review artifact for a specific pull request head.
+Add `--verify-findings` to run a second pass that checks findings against
+the code.
+
+`pr_agent evaluate-review CORPUS.json RUN.json` scores the resulting
+artifacts against local annotations. The corpus contains a `cases` array
+with `id`, `url`, `head`, and `accepted_findings` per case. The run manifest
+contains a `version` and a `cases` object keyed by case ID. Each run case
+specifies the relative `artifact` path and one annotation per finding, in
+artifact order. Each annotation has an `extra` boolean and an optional
+`accepted_reference` array of matched finding IDs. Use `null` for pending
+annotation.

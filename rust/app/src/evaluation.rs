@@ -35,7 +35,7 @@ struct Review {
 struct Annotation {
     extra: bool,
     #[serde(default)]
-    accepted_qodo: BTreeSet<String>,
+    accepted_reference: BTreeSet<String>,
 }
 
 pub(crate) fn run(args: &[std::ffi::OsString]) -> ExitCode {
@@ -126,12 +126,12 @@ fn score(corpus_path: &Path, run_path: &Path) -> Result<Value, String> {
         }
         let mut found = BTreeSet::new();
         for annotation in labels {
-            if !annotation.accepted_qodo.is_subset(truth)
-                || (annotation.extra && !annotation.accepted_qodo.is_empty())
+            if !annotation.accepted_reference.is_subset(truth)
+                || (annotation.extra && !annotation.accepted_reference.is_empty())
             {
                 return Err(format!("Inconsistent finding annotation for {}", case.id));
             }
-            found.extend(annotation.accepted_qodo.iter());
+            found.extend(annotation.accepted_reference.iter());
         }
         annotated += 1;
         accepted += truth.len();
@@ -145,9 +145,9 @@ fn score(corpus_path: &Path, run_path: &Path) -> Result<Value, String> {
         "version": run.version,
         "corpus_cases": corpus.cases.len(),
         "annotated_reviews": annotated,
-        "accepted_qodo_findings": accepted,
-        "matched_qodo_findings": matched,
-        "accepted_qodo_recall": (accepted > 0).then(|| matched as f64 / accepted as f64),
+        "accepted_reference_findings": accepted,
+        "matched_reference_findings": matched,
+        "accepted_reference_recall": (accepted > 0).then(|| matched as f64 / accepted as f64),
         "extra_findings": (annotated > 0).then_some(extra),
         "unscored_cases": unscored,
         "failed_cases": failed,
