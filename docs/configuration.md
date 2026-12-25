@@ -17,6 +17,9 @@ have no effect.
 |---|---|---|
 | `user_token` | — | GitHub API token; also `GITHUB__USER_TOKEN` |
 | `base_url` | `https://api.github.com` | API endpoint; use GHES or a proxy |
+| `agent_login` | Current token user or `github-actions[bot]` in Actions | Account that owns published reviews |
+| `ignore_bot_pr` | `true` | Skip bot authors during automatic review. Also recognizes Renovate and Dependabot logins on GitLab. |
+| `thread_resolve_token` | — | Optional user credential for the GitHub GraphQL resolution mutation. Set `GITHUB__THREAD_RESOLVE_TOKEN` or the Docker action's `thread_resolve_token` input. |
 
 ## `[gitlab]`
 
@@ -29,7 +32,8 @@ have no effect.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `inline_key_issues` | `false` | Keep findings in the summary. Set `PR_REVIEWER__INLINE_KEY_ISSUES=true` to post inline findings on GitHub. |
+| `inline_key_issues` | `false` | Keep findings in the summary. Set `PR_REVIEWER__INLINE_KEY_ISSUES=true` to post eligible High and Medium findings on GitHub and GitLab. Low findings and findings without a severity stay in the summary. |
+| `min_finding_confidence` | `0` | Integer threshold from 0 to 10. A positive threshold excludes new findings whose confidence is missing or lower than the threshold. |
 | `full_repository_checkout` | `true` | Fetch the whole repository at the head for the agent's worktree. Needs HTTPS access to the git host with the API token; on failure, or when `false`, the worktree holds only the changed files. |
 | `recheck_published_head` | `false` | Review a head that already has a published review again. Set `PR_REVIEWER__RECHECK_PUBLISHED_HEAD=true` for reviews a person asks for; automatic runs on an unchanged head stay a no-op. |
 | `num_max_findings` | `6` | Most new findings one review reports. Findings carried over from the previous review do not count. |
@@ -44,7 +48,26 @@ have no effect.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `repo_context_files` | `["AGENTS.md"]` | Extra repository files for context. Plain-diff mode warns and skips: there is no repo to fetch from. |
+| `ignore_pr_title` | `["^\\[Auto\\]"]` | Rust regular expressions matched against the title. |
+| `ignore_pr_source_branches`, `ignore_pr_target_branches` | `[]` | Rust regular expressions matched against branch names. |
+| `ignore_pr_authors` | `[]` | Case-insensitive exact author matches. |
+| `ignore_pr_labels` | `[]` | Skip requests with any listed label. |
+| `include_pr_labels` | `[]` | If populated, require at least one listed label. |
+
+The webhook server marks reviews as automatic. The CLI recognizes GitHub pull
+request events and GitLab merge request pipelines. Pass `--automatic` before
+`review` for other CI launchers. Automatic reviews skip draft requests and
+apply the configured filters. GitHub Docker workflows should pass
+`GITHUB_EVENT_NAME` into the container.
+
+The packaged file retains settings from the previous implementation. This
+page lists settings consumed by the Rust pipeline. In particular,
+`publish_output`, `persistent_inline_comments`, `publish_as_check_run`,
+`try_fix_invalid_inline_comments`, and the inherited chunking, polling,
+and push-trigger settings have no runtime effect. `repo_context_files` is read
+to report the limitation of patch-only mode. To supply operator rules, repeat
+`--review-rules PATH` before `review` for team and repository files.
+`PR_REVIEWER__EXTRA_INSTRUCTIONS` supplies inline operator text.
 
 ## Engine: `[opencode]`
 
@@ -95,3 +118,40 @@ changes between that head and the current head. Findings in untouched files
 carry over, and the summary lists newly reported and resolved findings. A
 missing checkpoint, rewritten history, or unavailable comparison triggers a
 full review. Plain-diff mode reviews the supplied patch.
+
+## Review threads and coverage
+
+GitHub and GitLab close findings via their review-thread APIs. The review
+comment explains the closure and the API response confirms its state.
+Unconfirmed closures are retried on the next review, including a run on the
+same head. If GitHub returns `Resource not accessible by integration` for
+`resolveReviewThread`, configure a user token for an account that can resolve
+threads in the repository. The publishing token still owns the bot's comments.
+The resolver credential stays outside the OpenCode environment.
+
+The summary lists files with no successful OpenCode read event in the review
+scope. Deleted files, binary patches and entries with neither a text patch nor
+reported line changes are excluded. JSON includes the files opened, the files
+without a recorded read, the
+completion status and, on review failure, the error. A recorded read can cover
+only part of a file. Incremental runs measure the files selected for that run.
+
+The review MCP server exposes bounded Git history, blame and literal search
+commands. Set `OPENCODE__HISTORY_DEPTH` to deepen a hosted checkout from the
+default of 1, up to 200 commits. Patch-only checkouts contain synthetic history.
+
+## Local review evaluation
+
+Use `--no-publish --review-head SHA --json-output PATH` before `review`
+to generate a full review artifact for a specific pull request head.
+Add `--verify-findings` to run a second pass that checks findings against
+the code.
+
+`pr_agent evaluate-review CORPUS.json RUN.json` scores the resulting
+artifacts against local annotations. The corpus contains a `cases` array
+with `id`, `url`, `head`, and `accepted_findings` per case. The run manifest
+contains a `version` and a `cases` object keyed by case ID. Each run case
+specifies the relative `artifact` path and one annotation per finding, in
+artifact order. Each annotation has an `extra` boolean and an optional
+`accepted_reference` array of matched finding IDs. Use `null` for pending
+annotation.

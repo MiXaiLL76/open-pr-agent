@@ -54,7 +54,7 @@ jobs:
         run: |
           docker run --rm --network host \
             -v /etc/ssl/certs:/etc/ssl/certs:ro \
-            -e PR_URL -e GITHUB_ACTIONS -e GITHUB__USER_TOKEN \
+            -e PR_URL -e GITHUB_ACTIONS -e GITHUB_EVENT_NAME -e GITHUB__USER_TOKEN \
             -e PR_AGENT_LLM_BASE_URL -e PR_AGENT_LLM_API_KEY -e PR_AGENT_MODEL \
             -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
             -e HTTP_PROXY -e HTTPS_PROXY -e NO_PROXY -e ALL_PROXY \

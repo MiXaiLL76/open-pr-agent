@@ -17,6 +17,10 @@ inputs:
     description: 'Token for the GitHub API. Defaults to the workflow github.token.'
     required: false
     default: ${{ github.token }}
+  thread_resolve_token:
+    description: 'Optional GitHub user token authorized to resolve review threads.'
+    required: false
+    default: ''
   pr_url:
     description: 'Pull request URL. Defaults to the PR associated with the workflow event.'
     required: false
@@ -32,6 +36,7 @@ runs:
   env:
     COMMAND: ${{ inputs.command }}
     GITHUB__USER_TOKEN: ${{ inputs.github_token }}
+    GITHUB__THREAD_RESOLVE_TOKEN: ${{ inputs.thread_resolve_token }}
     PR_URL: ${{ inputs.pr_url }}
     PR_AGENT_ACTION_MODEL: ${{ inputs.opencode_model }}
     # Pass the question as data to preserve multiline text and shell characters.

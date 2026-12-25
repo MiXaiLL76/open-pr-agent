@@ -1628,6 +1628,7 @@ dependencies = [
  "hmac",
  "octocrab",
  "percent-encoding",
+ "regex",
  "reqwest",
  "rmcp",
  "serde",

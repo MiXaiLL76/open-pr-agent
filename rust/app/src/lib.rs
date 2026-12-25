@@ -4,6 +4,7 @@
 pub mod blobs;
 pub mod cli;
 pub mod commands;
+mod evaluation;
 pub mod github;
 pub mod gitlab;
 pub mod logging;
@@ -26,6 +27,11 @@ use std::process::ExitCode;
 /// `pr_agent` front door does. Returns the exit code; shapes the pipeline
 /// does not recognize fall through to the argument error report.
 pub fn pipeline_try_run(argv: &[OsString]) -> ExitCode {
+    if let Some((command, args)) = argv.split_first()
+        && command == "evaluate-review"
+    {
+        return evaluation::run(args);
+    }
     pipeline::try_run_native(argv).unwrap_or_else(|| unsupported_arguments(argv))
 }
 

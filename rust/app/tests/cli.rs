@@ -36,7 +36,7 @@ case "$*" in
         test -f src/calculator.py || exit 1
         ;;
     esac
-    text='{"review":{"estimated_effort_to_review_[1-5]":3,"risk_level":"medium","merge_recommendation":"needs_review","key_issues_to_review":[{"relevant_file":"src/calculator.py","issue_header":"Division without zero check","issue_content":"The divide method does not guard against a zero divisor.","start_line":2,"end_line":2,"existing_code":"return a / b","improved_code":"raise ValueError","confidence":8}],"security_concerns":"None identified","relevant_tests":"No"}}'
+    text='{"review":{"estimated_effort_to_review_[1-5]":3,"risk_level":"medium","merge_recommendation":"needs_review","key_issues_to_review":[{"relevant_file":"src/calculator.py","issue_header":"Division without zero check","severity":"medium","issue_content":"The divide method does not guard against a zero divisor.","start_line":2,"end_line":2,"existing_code":"return a / b","improved_code":"raise ValueError","confidence":8}],"security_concerns":"None identified","relevant_tests":"No"}}'
     ;;
   *"Describe this pull request"*)
     text='{"type":["Enhancement"],"title":"Add calculator","description":"Adds a Calculator class.","pr_files":[{"filename":"src/calculator.py","changes_title":"Added calculator","changes_summary":"New Calculator class.","label":"Enhancement"}]}'
@@ -338,6 +338,9 @@ fn run(args: &[&str], envs: &[(&str, &str)], cwd: Option<&std::path::Path>) -> R
         "GITHUB__USER_TOKEN",
         "PR_REVIEWER__INLINE_KEY_ISSUES",
         "GITHUB__BASE_URL",
+        "GITHUB__THREAD_RESOLVE_TOKEN",
+        "GITHUB_EVENT_NAME",
+        "CI_PIPELINE_SOURCE",
         "GITLAB__USER_TOKEN",
         "GITLAB_PERSONAL_ACCESS_TOKEN",
         "GITLAB__URL",
@@ -409,6 +412,75 @@ fn review_keeps_findings_in_one_summary_by_default() {
 }
 
 #[test]
+fn evaluation_review_writes_an_artifact_without_posting_or_reading_prior_reviews() {
+    let (port, log) = spawn_server(Arc::new(github_respond));
+    let temp = tempfile::tempdir().unwrap();
+    let artifact = temp.path().join("review.json");
+    let out = run(
+        &[
+            "--pr_url",
+            "https://github.com/org/repo/pull/123",
+            "--no-publish",
+            "--json-output",
+            artifact.to_str().unwrap(),
+            "review",
+        ],
+        &[
+            ("GITHUB__USER_TOKEN", "stub-token"),
+            ("GITHUB__BASE_URL", &format!("http://127.0.0.1:{port}")),
+            (
+                "OPENCODE__BINARY",
+                engine_stub("evaluation").to_str().unwrap(),
+            ),
+            ("PR_REVIEWER__MIN_FINDING_CONFIDENCE", "9"),
+        ],
+        None,
+    );
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .all(|(method, path, _)| { method == "GET" && !path.contains("/comments") })
+    );
+    let artifact: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(artifact).unwrap()).unwrap();
+    assert_eq!(artifact["pr_url"], "https://github.com/org/repo/pull/123");
+    assert_eq!(
+        artifact["review"]["key_issues_to_review"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn automatic_review_skips_a_draft_before_fetching_changes() {
+    let (port, log) = spawn_server(Arc::new(|method, path, body| {
+        if method == "GET" && path == "/repos/org/repo/pulls/123" {
+            let mut draft: serde_json::Value = serde_json::from_str(GH_PR).unwrap();
+            draft["draft"] = true.into();
+            return (200, draft.to_string());
+        }
+        github_respond(method, path, body)
+    }));
+    let out = run(
+        &[
+            "--automatic",
+            "--pr_url",
+            "https://github.com/org/repo/pull/123",
+            "review",
+        ],
+        &[
+            ("GITHUB__USER_TOKEN", "stub-token"),
+            ("GITHUB__BASE_URL", &format!("http://127.0.0.1:{port}")),
+            ("OPENCODE__BINARY", engine_stub("draft").to_str().unwrap()),
+        ],
+        None,
+    );
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert_eq!(log.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn review_posts_findings_and_labels() {
     let (port, log) = spawn_server(Arc::new(github_respond));
     let out = run(
@@ -443,6 +515,7 @@ fn review_posts_findings_and_labels() {
         2
     );
     assert!(requested(&log, "POST", "pulls/123/reviews"));
+    assert!(posted(&log, "🟠 Medium · Division without zero check"));
     // Labels: read current, publish the effort label.
     assert!(requested(&log, "GET", "issues/123/labels"));
     assert!(requested(&log, "PUT", "issues/123/labels"));
@@ -994,6 +1067,62 @@ fn gitlab_review_compares_new_head_after_checking_ancestry() {
 }
 
 #[test]
+fn gitlab_review_publishes_severity_in_a_positioned_discussion() {
+    let (port, log) = spawn_server(Arc::new(|method, path, body| {
+        if path.contains("/discussions") {
+            return if method == "POST" {
+                (201, r#"{"id":"discussion","notes":[{"id":205}]}"#.into())
+            } else {
+                (200, "[]".into())
+            };
+        }
+        let (status, response) = gitlab_respond(method, path, body);
+        if path.trim_end_matches('?').ends_with("/merge_requests/5") && method == "GET" {
+            return (
+                status,
+                response.replace(
+                    r#""head_sha":"abc123def456""#,
+                    r#""head_sha":"abc123def456","base_sha":"base","start_sha":"start""#,
+                ),
+            );
+        }
+        (status, response)
+    }));
+    let out = run(
+        &[
+            "--pr_url",
+            "https://gitlab.com/org/repo/-/merge_requests/5",
+            "review",
+        ],
+        &[
+            ("GITLAB__USER_TOKEN", "stub-token"),
+            ("GITLAB__URL", &format!("http://127.0.0.1:{port}")),
+            (
+                "OPENCODE__BINARY",
+                engine_stub("gitlab-inline").to_str().unwrap(),
+            ),
+            ("PR_REVIEWER__INLINE_KEY_ISSUES", "true"),
+        ],
+        None,
+    );
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let log = log.lock().unwrap();
+    let (_, _, body) = log
+        .iter()
+        .find(|(method, path, _)| {
+            method == "POST" && path.trim_end_matches('?').ends_with("/discussions")
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "No discussion request: {}{} {log:?}",
+                out.stdout, out.stderr
+            )
+        });
+    assert!(body.contains("position%5Bnew_line%5D=2"), "{body}");
+    assert!(body.contains("Medium"), "{body}");
+}
+
+#[test]
 fn gitlab_review_posts_a_note() {
     let (port, log) = spawn_server(Arc::new(gitlab_respond));
     let out = run(
@@ -1247,8 +1376,16 @@ fn review_mcp_validates_and_saves_multiline_code() {
     }));
     request(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     let tools = request(serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 1);
-    assert_eq!(tools["result"]["tools"][0]["name"], "save_result");
+    let names = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        names,
+        ["save_result", "git_log", "git_blame", "search_repository"].into()
+    );
 
     let tool_call = |id, review: serde_json::Value| {
         serde_json::json!({
@@ -1374,7 +1511,7 @@ fn closed_finding_gets_a_thread_reply_and_the_reviewer_sees_people_replies() {
         }
         if method == "POST" && path == "/graphql" {
             let reply = if body.contains("resolveReviewThread") {
-                serde_json::json!({"data": {"resolveReviewThread": {"thread": {"id": "T1"}}}})
+                serde_json::json!({"data": {"resolveReviewThread": {"thread": {"id": "T1", "isResolved": true}}}})
             } else {
                 serde_json::json!({"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [{
                     "id": "T1", "isResolved": false, "resolvedBy": null,
@@ -1480,7 +1617,7 @@ fn rereview_with_thread(
         }
         if method == "POST" && path == "/graphql" {
             let reply = if body.contains("resolveReviewThread") {
-                serde_json::json!({"data": {"resolveReviewThread": {"thread": {"id": "T1"}}}})
+                serde_json::json!({"data": {"resolveReviewThread": {"thread": {"id": "T1", "isResolved": true}}}})
             } else {
                 serde_json::json!({"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [{
                     "id": "T1", "isResolved": false, "resolvedBy": null,
@@ -1534,6 +1671,70 @@ printf '{{"type":"text","part":{{"type":"text","text":"%s"}}}}\n' "$escaped"
         .expect("the summary carries the review state");
     let published = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).unwrap()).unwrap();
     (out, requests, published)
+}
+
+#[test]
+fn same_head_retry_preserves_summary_and_forgets_deleted_comment() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    const HEAD: &str = "6666666666666666666666666666666666666666";
+    let state = URL_SAFE_NO_PAD.encode(
+        serde_json::json!({
+            "head": HEAD, "findings": [],
+            "pending_closures": [{"comment":201, "note":"", "replied":true}]
+        })
+        .to_string(),
+    );
+    let (port, log) = spawn_server(Arc::new(move |method, path, body| {
+        if method == "GET" && path == "/repos/org/repo/pulls/123" {
+            return (200, GH_PR.replace("abc123", HEAD));
+        }
+        if method == "GET" && path.contains("/issues/123/comments?") {
+            let body = format!(
+                "## PR Reviewer Guide 🔍\n\n<!-- pr-agent:review:full -->\n\nreport\n\n<!-- pr-agent:review:state:v1:{state} -->"
+            );
+            return (
+                200,
+                serde_json::json!([{"id":101,"user":{"login":"review-bot"},"body":body}])
+                    .to_string(),
+            );
+        }
+        github_respond(method, path, body)
+    }));
+    let out = run(
+        &["--pr_url", "https://github.com/org/repo/pull/123", "review"],
+        &[
+            ("GITHUB__USER_TOKEN", "stub-token"),
+            ("GITHUB__BASE_URL", &format!("http://127.0.0.1:{port}")),
+            ("GITHUB__AGENT_LOGIN", "review-bot"),
+            (
+                "OPENCODE__BINARY",
+                engine_stub("retry-deleted").to_str().unwrap(),
+            ),
+        ],
+        None,
+    );
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    let requests = log.lock().unwrap();
+    let (_, _, payload) = requests
+        .iter()
+        .find(|(method, path, _)| {
+            method == "PATCH" && path == "/repos/org/repo/issues/comments/101"
+        })
+        .unwrap();
+    let payload: serde_json::Value = serde_json::from_str(payload).unwrap();
+    let body = payload["body"].as_str().unwrap();
+    assert!(body.starts_with("## PR Reviewer Guide 🔍\n\n<!-- pr-agent:review:full -->\n\nreport"));
+    let encoded = body
+        .rsplit_once("<!-- pr-agent:review:state:v1:")
+        .unwrap()
+        .1;
+    let state: serde_json::Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(encoded.strip_suffix(" -->").unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(state.get("pending_closures").is_none());
 }
 
 const THREAD_REPLY: &str = "/repos/org/repo/pulls/123/comments/201/replies";

@@ -19,6 +19,7 @@ sha2 = { workspace = true }
 axum = { workspace = true }
 tokio = { workspace = true }
 hmac = { workspace = true }
+regex = { workspace = true }
 base64 = "0.22"
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }

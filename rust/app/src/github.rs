@@ -27,6 +27,9 @@ pub struct PullRequest {
     pub base_ref: String,
     pub user_login: String,
     pub commits: u64,
+    pub draft: bool,
+    pub author_is_bot: bool,
+    pub labels: Vec<String>,
 }
 
 /// One changed file of a pull request.
@@ -110,6 +113,14 @@ impl GithubClient {
             head_sha: pr.head.sha,
             head_ref: pr.head.ref_field,
             base_ref: pr.base.ref_field,
+            draft: pr.draft.unwrap_or_default(),
+            author_is_bot: pr.user.as_ref().is_some_and(|user| user.r#type == "Bot"),
+            labels: pr
+                .labels
+                .unwrap_or_default()
+                .into_iter()
+                .map(|label| label.name)
+                .collect(),
             user_login: pr.user.map(|user| user.login).unwrap_or_default(),
             commits: pr.commits.unwrap_or_default(),
         })
@@ -330,25 +341,25 @@ impl GithubClient {
         self.query(self.api.graphql(&payload))
     }
 
-    /// The review threads of a pull request. REST exposes neither a thread's
-    /// resolution nor its id, so this is the one GraphQL read. A pull request
-    /// with more than 100 threads reports the first 100.
+    /// REST exposes neither a thread's resolution nor its GraphQL identifier.
     pub fn review_threads(&self, repo: &str, number: u64) -> Result<Vec<ReviewThread>, String> {
         let (owner, name) = split_repo(repo)?;
-        let reply = self.graphql(
-            "query($owner: String!, $name: String!, $number: Int!) { \
-             repository(owner: $owner, name: $name) { pullRequest(number: $number) { \
-             reviewThreads(first: 100) { nodes { id isResolved resolvedBy { login } \
-             comments(first: 1) { nodes { databaseId } } } } } } }",
-            serde_json::json!({ "owner": owner, "name": name, "number": number }),
-        )?;
-        let threads = reply
-            .pointer("/repository/pullRequest/reviewThreads/nodes")
-            .and_then(Value::as_array)
-            .ok_or("GitHubError: the review thread listing is missing")?;
-        Ok(threads
-            .iter()
-            .filter_map(|thread| {
+        let mut after = None;
+        let mut threads = Vec::new();
+        loop {
+            let reply = self.graphql(
+                "query($owner: String!, $name: String!, $number: Int!, $after: String) { \
+                 repository(owner: $owner, name: $name) { pullRequest(number: $number) { \
+                 reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } \
+                 nodes { id isResolved resolvedBy { login } \
+                 comments(first: 1) { nodes { databaseId } } } } } } }",
+                serde_json::json!({ "owner": owner, "name": name, "number": number, "after": after }),
+            )?;
+            let listing = &reply["repository"]["pullRequest"]["reviewThreads"];
+            let nodes = listing["nodes"]
+                .as_array()
+                .ok_or("GitHubError: the review thread listing is missing")?;
+            threads.extend(nodes.iter().filter_map(|thread| {
                 let resolved = thread["isResolved"].as_bool() == Some(true);
                 Some(ReviewThread {
                     id: thread["id"].as_str()?.to_owned(),
@@ -361,16 +372,31 @@ impl GithubClient {
                             .to_owned()
                     }),
                 })
-            })
-            .collect())
+            }));
+            if listing["pageInfo"]["hasNextPage"].as_bool() != Some(true) {
+                return Ok(threads);
+            }
+            let cursor = listing["pageInfo"]["endCursor"]
+                .as_str()
+                .filter(|cursor| Some(*cursor) != after.as_deref())
+                .ok_or("GitHubError: review thread pagination did not advance")?;
+            after = Some(cursor.to_owned());
+        }
     }
 
     pub fn resolve_review_thread(&self, thread_id: &str) -> Result<(), String> {
-        self.graphql(
+        let reply = self.graphql(
             "mutation($thread: ID!) { resolveReviewThread(input: { threadId: $thread }) { \
-             thread { id } } }",
+             thread { id isResolved } } }",
             serde_json::json!({ "thread": thread_id }),
         )?;
+        let thread = &reply["resolveReviewThread"]["thread"];
+        if thread["id"].as_str() != Some(thread_id) || thread["isResolved"].as_bool() != Some(true)
+        {
+            return Err(
+                "GitHubError: GitHub did not confirm the review thread was resolved".into(),
+            );
+        }
         Ok(())
     }
 

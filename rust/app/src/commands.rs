@@ -71,7 +71,8 @@ review:
   merge_recommendation: no_concerns_found | needs_review | changes_required
   key_issues_to_review:                           # required, may be empty
     - relevant_file: path
-      issue_header: short header
+      issue_header: short header, plain text
+      severity: high | medium | low    # high: severe impact or likely breakage; medium: material defect; low: limited impact
       issue_content: what to review and why
       start_line: int
       end_line: int

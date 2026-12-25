@@ -91,6 +91,24 @@ pub struct RunUsage {
     pub cost: Option<f64>,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    pub opened_files: std::collections::BTreeSet<PathBuf>,
+    pub elapsed_ms: u64,
+}
+
+impl RunUsage {
+    pub(crate) fn merge(&mut self, other: Self) {
+        if let Some(cost) = other.cost {
+            self.cost = Some(self.cost.unwrap_or_default() + cost);
+        }
+        if let Some(tokens) = other.input_tokens {
+            self.input_tokens = Some(self.input_tokens.unwrap_or_default() + tokens);
+        }
+        if let Some(tokens) = other.output_tokens {
+            self.output_tokens = Some(self.output_tokens.unwrap_or_default() + tokens);
+        }
+        self.opened_files.extend(other.opened_files);
+        self.elapsed_ms = self.elapsed_ms.saturating_add(other.elapsed_ms);
+    }
 }
 
 /// The final answer of one `opencode run` invocation.
@@ -229,6 +247,12 @@ impl OpenCodeHandler {
             &head_sha[..head_sha.len().min(8)]
         ));
         init_worktree(&base)?;
+        let depth = std::env::var("OPENCODE__HISTORY_DEPTH")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(1)
+            .clamp(1, 200);
+        let depth = depth.to_string();
         let fetch = |target: &str| -> Result<(), String> {
             let mut command = Command::new("git");
             command
@@ -241,7 +265,7 @@ impl OpenCodeHandler {
                     "-c",
                     "http.lowSpeedTime=60",
                 ])
-                .args(["fetch", "--quiet", "--depth", "1", "--no-tags"])
+                .args(["fetch", "--quiet", "--depth", &depth, "--no-tags"])
                 .arg(&source.url)
                 .arg(target);
             if let Some(header) = &source.auth_header {
@@ -483,13 +507,17 @@ impl OpenCodeHandler {
                 },
                 "Continuing the same session once to complete submission via pr_result_save_result.",
             );
+            let prior_usage = result
+                .as_ref()
+                .map(|reply| reply.usage.clone())
+                .unwrap_or_default();
             result = self.run_session(
                 worktree,
                 session_id,
                 "Submit the complete review now by calling pr_result_save_result with the findings already collected.",
                 remaining,
                 Some(&destination),
-            );
+            ).map(|mut reply| { reply.usage.merge(prior_usage); reply });
         }
         let mut reply = result?;
         reply.text = std::fs::read_to_string(&destination).map_err(|error| {
@@ -515,9 +543,12 @@ impl OpenCodeHandler {
         let (mut command, _engine_config, _config_home) =
             configured_opencode_command(&self.settings.binary)?;
         if let Some(destination) = review_destination {
-            let config = crate::review_mcp::engine_config(destination).map_err(|error| {
-                OpenCodeError::runtime(format!("cannot configure the review MCP server: {error}"))
-            })?;
+            let config =
+                crate::review_mcp::engine_config(destination, worktree).map_err(|error| {
+                    OpenCodeError::runtime(format!(
+                        "cannot configure the review MCP server: {error}"
+                    ))
+                })?;
             command.env("OPENCODE_CONFIG_CONTENT", config.to_string());
         }
         command
@@ -538,6 +569,7 @@ impl OpenCodeHandler {
             command.arg("--model").arg(&self.settings.model);
         }
 
+        let started = Instant::now();
         let output = run_with_timeout(command, timeout);
         if let Some(destination) = review_destination {
             crate::review_mcp::relay_diagnostics(destination, session_id);
@@ -548,7 +580,40 @@ impl OpenCodeHandler {
                 self.settings.timeout_seconds
             ))),
             Some(output) if !output.status.success() => Err(engine_failure(&output)),
-            Some(output) => parse_agent_events(&output.stdout, review_destination.is_none()),
+            Some(output) => {
+                let mut reply = parse_agent_events(&output.stdout, review_destination.is_none())?;
+                reply.usage.elapsed_ms =
+                    started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
+                let canonical_worktree = worktree.canonicalize().ok();
+                reply.usage.opened_files = reply
+                    .usage
+                    .opened_files
+                    .into_iter()
+                    .filter_map(|path| {
+                        let relative = if path.is_absolute() {
+                            path.strip_prefix(worktree)
+                                .map(Path::to_path_buf)
+                                .ok()
+                                .or_else(|| {
+                                    let canonical = path.canonicalize().unwrap_or(path);
+                                    canonical
+                                        .strip_prefix(canonical_worktree.as_deref()?)
+                                        .ok()
+                                        .map(Path::to_path_buf)
+                                })?
+                        } else {
+                            path
+                        };
+                        Some(
+                            relative
+                                .components()
+                                .filter(|part| *part != std::path::Component::CurDir)
+                                .collect(),
+                        )
+                    })
+                    .collect();
+                Ok(reply)
+            }
         }
     }
 }
@@ -1362,15 +1427,24 @@ fn parse_agent_events(stdout: &[u8], require_text: bool) -> Result<AgentReply, O
                     reply.text.push_str(text);
                 }
             }
+            Some("tool_use" | "tool-use") => {
+                if part["tool"].as_str() == Some("read")
+                    && part.pointer("/state/status").and_then(Value::as_str) == Some("completed")
+                    && let Some(path) = part
+                        .pointer("/state/input/filePath")
+                        .and_then(Value::as_str)
+                {
+                    reply.usage.opened_files.insert(PathBuf::from(path));
+                }
+            }
             Some("step-finish" | "step_finish") => {
-                // One number at the top level of the part, not a /cost/total path.
-                if let Some(cost) = part.get("cost").and_then(Value::as_f64) {
-                    reply.usage.cost = Some(cost);
-                }
-                if let Some(tokens) = part.get("tokens") {
-                    reply.usage.input_tokens = tokens.get("input").and_then(Value::as_u64);
-                    reply.usage.output_tokens = tokens.get("output").and_then(Value::as_u64);
-                }
+                let tokens = &part["tokens"];
+                reply.usage.merge(RunUsage {
+                    cost: part.get("cost").and_then(Value::as_f64),
+                    input_tokens: tokens["input"].as_u64(),
+                    output_tokens: tokens["output"].as_u64(),
+                    ..Default::default()
+                });
             }
             Some("error") => {
                 let message = engine_error_message(&event).unwrap_or("unknown opencode error");
