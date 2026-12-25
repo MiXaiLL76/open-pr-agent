@@ -3,6 +3,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rmcp::{
     ServiceExt, handler::server::common::schema_for_input, handler::server::wrapper::Parameters,
@@ -18,10 +19,19 @@ pub const MODE: &str = "--internal-review-mcp";
 struct ReviewResultServer {
     destination: PathBuf,
     worktree: Option<PathBuf>,
+    budget: Option<(SystemTime, Duration)>,
 }
 
 #[tool_router(server_handler)]
 impl ReviewResultServer {
+    #[tool(description = "Check the review time budget and follow the current deadline reminder")]
+    fn check_time(&self) -> String {
+        let Some((started, budget)) = self.budget else {
+            return "Review time budget is unavailable.".into();
+        };
+        review_time_message(started.elapsed().unwrap_or_default(), budget)
+    }
+
     #[tool(description = "Show up to 20 commits from the local checkout, optionally for a file")]
     fn git_log(&self, Parameters(input): Parameters<HistoryInput>) -> Result<String, String> {
         let path = input.path.as_deref().map(repository_path).transpose()?;
@@ -91,6 +101,22 @@ impl ReviewResultServer {
         );
         Ok("Review saved.".into())
     }
+}
+
+fn review_time_message(elapsed: Duration, budget: Duration) -> String {
+    let remaining = budget.saturating_sub(elapsed).as_secs_f64().ceil();
+    let elapsed = elapsed.as_nanos() * 100;
+    let budget = budget.as_nanos();
+    let instruction = if elapsed >= budget * 95 {
+        "95% elapsed. Call pr_result_save_result immediately with the findings already verified."
+    } else if elapsed >= budget * 80 {
+        "80% elapsed. Finish verifying existing findings and prepare the final review now."
+    } else if elapsed >= budget * 60 {
+        "60% elapsed. Prioritize verifying the strongest findings and narrow any further investigation."
+    } else {
+        "Continue the review."
+    };
+    format!("{remaining:.0} seconds remaining. {instruction}")
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -255,12 +281,28 @@ pub async fn serve_if_requested() -> Option<std::process::ExitCode> {
         return Some(std::process::ExitCode::FAILURE);
     };
     let worktree = args.next().map(PathBuf::from);
+    let budget = match (args.next(), args.next()) {
+        (None, None) => None,
+        (Some(started), Some(timeout)) => {
+            let Some(started) = started.to_str().and_then(|value| value.parse::<u64>().ok()) else {
+                return Some(std::process::ExitCode::FAILURE);
+            };
+            let Some(timeout) = timeout.to_str().and_then(|value| value.parse::<u64>().ok()) else {
+                return Some(std::process::ExitCode::FAILURE);
+            };
+            UNIX_EPOCH
+                .checked_add(Duration::from_millis(started))
+                .map(|start| (start, Duration::from_secs(timeout)))
+        }
+        _ => return Some(std::process::ExitCode::FAILURE),
+    };
     if args.next().is_some() {
         return Some(std::process::ExitCode::FAILURE);
     }
     let server = ReviewResultServer {
         destination: PathBuf::from(destination),
         worktree,
+        budget,
     };
     let destination = server.destination.clone();
     record(
@@ -290,12 +332,43 @@ pub async fn serve_if_requested() -> Option<std::process::ExitCode> {
     })
 }
 
-pub(crate) fn engine_config(destination: &Path, worktree: &Path) -> std::io::Result<Value> {
+pub(crate) fn engine_config(
+    destination: &Path,
+    worktree: &Path,
+    review_started: SystemTime,
+    timeout: Duration,
+) -> std::io::Result<Value> {
+    let started = review_started
+        .duration_since(UNIX_EPOCH)
+        .map_err(std::io::Error::other)?;
     Ok(serde_json::json!({
         "mcp": {"servers": {"pr_result": {
             "type": "local",
             "codemode": false,
-            "command": [std::env::current_exe()?, MODE, destination, worktree],
+            "command": [std::env::current_exe()?, MODE, destination, worktree,
+                started.as_millis().to_string(), timeout.as_secs().to_string()],
         }}},
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn review_time_reminders_change_at_budget_thresholds() {
+        let budget = Duration::from_secs(1200);
+        for (elapsed, expected) in [
+            (719_999, "Continue the review."),
+            (720_000, "60% elapsed."),
+            (959_999, "60% elapsed."),
+            (960_000, "80% elapsed."),
+            (1_139_999, "80% elapsed."),
+            (1_140_000, "95% elapsed."),
+            (1_201_000, "0 seconds remaining. 95% elapsed."),
+        ] {
+            let message = review_time_message(Duration::from_millis(elapsed), budget);
+            assert!(message.contains(expected), "{message}");
+        }
+    }
 }

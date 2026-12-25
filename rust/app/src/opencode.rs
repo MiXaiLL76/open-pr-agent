@@ -490,8 +490,10 @@ impl OpenCodeHandler {
         let prompt = compose_prompt(prompt, file_map, self.settings.file_map_in_prompt);
         let timeout = Duration::from_secs(self.settings.timeout_seconds);
         let started = Instant::now();
+        let review_destination =
+            Some((destination.as_path(), std::time::SystemTime::now(), timeout));
         let mut result =
-            self.run_session(worktree, session_id, &prompt, timeout, Some(&destination));
+            self.run_session(worktree, session_id, &prompt, timeout, review_destination);
         let needs_submission = match &result {
             Ok(_) => !destination.exists(),
             Err(error) => error.0.contains(LATE_STREAM_CONTENT),
@@ -516,7 +518,7 @@ impl OpenCodeHandler {
                 session_id,
                 "Submit the complete review now by calling pr_result_save_result with the findings already collected.",
                 remaining,
-                Some(&destination),
+                review_destination,
             ).map(|mut reply| { reply.usage.merge(prior_usage); reply });
         }
         let mut reply = result?;
@@ -538,17 +540,15 @@ impl OpenCodeHandler {
         session_id: &str,
         prompt: &str,
         timeout: Duration,
-        review_destination: Option<&Path>,
+        review_destination: Option<(&Path, std::time::SystemTime, Duration)>,
     ) -> Result<AgentReply, OpenCodeError> {
         let (mut command, _engine_config, _config_home) =
             configured_opencode_command(&self.settings.binary)?;
-        if let Some(destination) = review_destination {
-            let config =
-                crate::review_mcp::engine_config(destination, worktree).map_err(|error| {
-                    OpenCodeError::runtime(format!(
-                        "cannot configure the review MCP server: {error}"
-                    ))
-                })?;
+        if let Some((destination, started, budget)) = review_destination {
+            let config = crate::review_mcp::engine_config(destination, worktree, started, budget)
+                .map_err(|error| {
+                OpenCodeError::runtime(format!("cannot configure the review MCP server: {error}"))
+            })?;
             command.env("OPENCODE_CONFIG_CONTENT", config.to_string());
         }
         command
@@ -571,7 +571,7 @@ impl OpenCodeHandler {
 
         let started = Instant::now();
         let output = run_with_timeout(command, timeout);
-        if let Some(destination) = review_destination {
+        if let Some((destination, _, _)) = review_destination {
             crate::review_mcp::relay_diagnostics(destination, session_id);
         }
         match output.map_err(|e| OpenCodeError::runtime(format!("failed to run opencode: {e}")))? {
