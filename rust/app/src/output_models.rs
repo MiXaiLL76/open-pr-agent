@@ -18,12 +18,22 @@ pub struct SubPr {
     pub title: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum FindingSeverity {
+    High,
+    Medium,
+    Low,
+}
+
 /// One key issue, possibly carrying an inline improvement.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct KeyIssuesComponentLink {
     pub relevant_file: String,
     pub issue_header: String,
     pub issue_content: String,
+    #[serde(default)]
+    pub severity: Option<FindingSeverity>,
     pub start_line: i64,
     pub end_line: i64,
     #[serde(default)]

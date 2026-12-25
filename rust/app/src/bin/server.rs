@@ -88,7 +88,10 @@ async fn github_webhook(
         return Ok((StatusCode::OK, "ping acknowledged"));
     }
     let action = event.get("action").and_then(Value::as_str).unwrap_or("");
-    if !matches!(action, "opened" | "synchronize" | "reopened") {
+    if !matches!(
+        action,
+        "opened" | "synchronize" | "reopened" | "ready_for_review"
+    ) {
         return Ok((StatusCode::OK, "ignored action"));
     }
     let Some(url) = event
@@ -200,6 +203,7 @@ fn spawn_pipeline_run(command: &str, url: String) {
         let lock = pull_request_lock(&url);
         let _running = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let argv: Vec<OsString> = vec![
+            "--automatic".into(),
             "--pr_url".into(),
             url.clone().into(),
             command.clone().into(),

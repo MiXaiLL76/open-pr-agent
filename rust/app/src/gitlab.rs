@@ -7,6 +7,9 @@ use gitlab::Gitlab;
 use gitlab::api::projects::{
     merge_requests::{
         EditMergeRequest, MergeRequest as GetMergeRequest, MergeRequestDiffs,
+        discussions::{
+            CreateMergeRequestDiscussion, MergeRequestDiscussions, Position, TextPosition,
+        },
         notes::{CreateMergeRequestNote, EditMergeRequestNote, MergeRequestNotes},
     },
     repository::{commits::CompareCommits, files::FileRaw},
@@ -35,6 +38,9 @@ pub struct MergeRequest {
     pub source_branch: String,
     pub target_branch: String,
     pub author_username: String,
+    pub draft: bool,
+    pub author_is_bot: bool,
+    pub labels: Vec<String>,
 }
 
 /// One changed file of a merge request, from the diffs endpoint.
@@ -98,6 +104,21 @@ impl GitlabClient {
                 .to_string(),
             source_branch: str_field(&value, "source_branch"),
             target_branch: str_field(&value, "target_branch"),
+            draft: value["draft"]
+                .as_bool()
+                .or_else(|| value["work_in_progress"].as_bool())
+                .unwrap_or_default(),
+            author_is_bot: value
+                .pointer("/author/bot")
+                .and_then(Value::as_bool)
+                .unwrap_or_default(),
+            labels: value["labels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
             author_username: value
                 .pointer("/author/username")
                 .and_then(|v| v.as_str())
@@ -184,6 +205,93 @@ impl GitlabClient {
             .into_iter()
             .map(|(name, percent)| (name, (percent * 100.0).round() as i64))
             .collect())
+    }
+
+    pub fn discussions(&self, repo: &str, iid: u64) -> Result<Vec<Value>, String> {
+        let endpoint = MergeRequestDiscussions::builder()
+            .project(repo)
+            .merge_request(iid)
+            .build()
+            .map_err(gitlab_error)?;
+        api::paged(endpoint, Pagination::All)
+            .query(&self.api)
+            .map_err(gitlab_error)
+    }
+
+    pub fn create_diff_discussion(
+        &self,
+        repo: &str,
+        iid: u64,
+        refs: &Value,
+        comment: &Value,
+    ) -> Result<i64, String> {
+        let field = |key| {
+            refs[key]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| format!("GitLab MR diff references are missing {key}"))
+        };
+        let path = comment["path"].as_str().ok_or("Missing discussion path")?;
+        let mut text = TextPosition::builder();
+        if let Some(old_line) = comment["old_line"].as_u64() {
+            text.old_line(old_line);
+        }
+        let text = text
+            .new_path(path)
+            .old_path(comment["old_path"].as_str().unwrap_or(path))
+            .new_line(comment["line"].as_u64().ok_or("Missing discussion line")?)
+            .build()
+            .map_err(gitlab_error)?;
+        let position = Position::builder()
+            .base_sha(field("base_sha")?)
+            .start_sha(field("start_sha")?)
+            .head_sha(field("head_sha")?)
+            .text_position(text)
+            .build()
+            .map_err(gitlab_error)?;
+        let result: Value = CreateMergeRequestDiscussion::builder()
+            .project(repo)
+            .merge_request(iid)
+            .body(comment["body"].as_str().ok_or("Missing discussion body")?)
+            .position(position)
+            .build()
+            .map_err(gitlab_error)?
+            .query(&self.api)
+            .map_err(gitlab_error)?;
+        result
+            .pointer("/notes/0/id")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| "GitLab did not return the discussion note ID".into())
+    }
+
+    pub fn diff_refs(&self, repo: &str, iid: u64) -> Result<Value, String> {
+        Ok(self.merge_request(repo, iid)?["diff_refs"].take())
+    }
+
+    pub fn update_discussion(
+        &self,
+        repo: &str,
+        iid: u64,
+        thread: &str,
+        reply: Option<&str>,
+    ) -> Result<(), String> {
+        let endpoint = DiscussionUpdate {
+            path: format!(
+                "projects/{}/merge_requests/{iid}/discussions/{thread}",
+                NameOrId::from(repo)
+            ),
+            reply,
+        };
+        let response: Value = endpoint.query(&self.api).map_err(gitlab_error)?;
+        if reply.is_none()
+            && response
+                .pointer("/notes/0/resolved")
+                .and_then(Value::as_bool)
+                != Some(true)
+        {
+            return Err("GitLab did not confirm the discussion was resolved".into());
+        }
+        Ok(())
     }
 
     pub fn create_note(&self, repo: &str, iid: u64, body: &str) -> Result<Note, String> {
@@ -295,6 +403,38 @@ impl GitlabClient {
             .build()
             .map_err(gitlab_error)?;
         api::ignore(endpoint).query(&self.api).map_err(gitlab_error)
+    }
+}
+
+struct DiscussionUpdate<'a> {
+    path: String,
+    reply: Option<&'a str>,
+}
+
+impl Endpoint for DiscussionUpdate<'_> {
+    fn method(&self) -> Method {
+        if self.reply.is_some() {
+            Method::POST
+        } else {
+            Method::PUT
+        }
+    }
+
+    fn endpoint(&self) -> Cow<'static, str> {
+        if self.reply.is_some() {
+            format!("{}/notes", self.path).into()
+        } else {
+            self.path.clone().into()
+        }
+    }
+
+    fn body(&self) -> Result<Option<(&'static str, Vec<u8>)>, api::BodyError> {
+        let mut params = api::FormParams::default();
+        match self.reply {
+            Some(reply) => params.push("body", reply),
+            None => params.push("resolved", true),
+        };
+        params.into_body()
     }
 }
 

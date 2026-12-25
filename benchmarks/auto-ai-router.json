@@ -1,0 +1,442 @@
+{
+  "repository": "MiXaiLL76/auto_ai_router",
+  "cases": [
+    {
+      "id": "425",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/425",
+      "head": "7a63bec5bdb3b0a6f14fb289b6e99f5c51356f60",
+      "base": "e5ca133f1b25b28ac697c3de8e6d6481f337553b",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/425#issuecomment-7956826821"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "437",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/437",
+      "head": "f95412c856fcb369297de5768594b244a8dc812b",
+      "base": "70fab73faf554df95d5bb975612cf0e8c23c5670",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/437#issuecomment-7705785690"
+      ],
+      "accepted_findings": []
+    },
+    {
+      "id": "482",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/482",
+      "head": "88741d8ca8736d55b210606cdcad559f90354525",
+      "base": "70fab73faf554df95d5bb975612cf0e8c23c5670",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/482#issuecomment-7657151750"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "483",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/483",
+      "head": "dd88ce8605dc0eb551642373cf36d92fe24aa9f4",
+      "base": "70fab73faf554df95d5bb975612cf0e8c23c5670",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/483#issuecomment-7699626499"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "484",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/484",
+      "head": "1b8a8c20682a9f3cd1e130e592493c6469a61630",
+      "base": "817553839062d2c41c16eb7b415e68a12edc6b14",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/484#issuecomment-7701028471"
+      ],
+      "accepted_findings": []
+    },
+    {
+      "id": "485",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/485",
+      "head": "f6d56d2e97ff11f845b63ca88807aa8db8d1d6fb",
+      "base": "3e95832f4067b1e6ab8fe7723ca457649fe0b774",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/485#issuecomment-7713239893"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "486",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/486",
+      "head": "ca3a2d0490511e512fb0e32c9e1a671c1df26424",
+      "base": "3e95832f4067b1e6ab8fe7723ca457649fe0b774",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/486#issuecomment-7716146352"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "487",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/487",
+      "head": "c559fb8bfa19c368266198ab681aca4f0aa6d9a0",
+      "base": "c65baf92811d2bda15d8d5545f9c165695595b8f",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/487#issuecomment-7733800352"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "488",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/488",
+      "head": "ff5a1d0d757dcc89e6b69fd596e92ba8d88ebc2d",
+      "base": "3e95832f4067b1e6ab8fe7723ca457649fe0b774",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/488#issuecomment-7745235577"
+      ],
+      "accepted_findings": []
+    },
+    {
+      "id": "489",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/489",
+      "head": "1250582d3c173bd23f79d810c85104a2bfc700e4",
+      "base": "6a8fbefae7288fe30a14084540d442a7b37bdc44",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/489#issuecomment-7746436126"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "490",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/490",
+      "head": "364d2e42551c36681f913eca8cfd94e54b083df0",
+      "base": "6a8fbefae7288fe30a14084540d442a7b37bdc44",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/490#issuecomment-7747043981"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "491",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/491",
+      "head": "0f536807191642fe06ab0cf1855e1c694ba1a406",
+      "base": "77fde0ef342ab7a60be3071b17ead2039e9be6df",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/491#issuecomment-7770915802"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "492",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/492",
+      "head": "ab8e31b483cb6c060b144f971133bd37d878a25d",
+      "base": "77fde0ef342ab7a60be3071b17ead2039e9be6df",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/492#issuecomment-7771107641"
+      ],
+      "accepted_findings": []
+    },
+    {
+      "id": "493",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/493",
+      "head": "8bfc26b21a59ebc15a062cd6f4d810794bced927",
+      "base": "33a0ac982c5480a924a60f6d6becf09896dd52eb",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/493#issuecomment-7774383866"
+      ],
+      "accepted_findings": []
+    },
+    {
+      "id": "497",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/497",
+      "head": "aeae3f88192bf827cb3aa541f57b21f164da86c5",
+      "base": "0f536807191642fe06ab0cf1855e1c694ba1a406",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/497#issuecomment-7816190853"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "499",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/499",
+      "head": "5d4324c997c6c7e4d78d937015e51e6b7d4092d9",
+      "base": "a88486b44ce28c3195d59a8da87a63e6192329cc",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/499#issuecomment-7821336239"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "501",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/501",
+      "head": "7c9583cb88b69178c1bd6fbd6ff7b4403b0adfc8",
+      "base": "a88486b44ce28c3195d59a8da87a63e6192329cc",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/501#issuecomment-7839813285"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "503",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/503",
+      "head": "512e94d3ec110d967a770036bb39f205ce85c0ec",
+      "base": "db5535bd57c82670fcd62c5f50a621b1655878c9",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/503#issuecomment-7847561701"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "504",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/504",
+      "head": "c04a640640b568bf827903aa41f6c1da06c727f2",
+      "base": "db5535bd57c82670fcd62c5f50a621b1655878c9",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/504#issuecomment-7848863538"
+      ],
+      "accepted_findings": null,
+      "qodo_inline_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/504#discussion_r4980992330",
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/504#discussion_r4980992320",
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/504#discussion_r4980992313",
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/504#discussion_r4980992300",
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/504#discussion_r4980992280"
+      ]
+    },
+    {
+      "id": "505",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/505",
+      "head": "259cca8c6c823b8e8dce93bde6a219ad17e591bc",
+      "base": "db5535bd57c82670fcd62c5f50a621b1655878c9",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/505#issuecomment-7848571638"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "506",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/506",
+      "head": "57b2484dcb470464b3db2c755460999b574218ae",
+      "base": "1d09aa2c87b826cc4e4be1b9410bc53f4582acbd",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/506#issuecomment-7958471185"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "507",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/507",
+      "head": "bbdc3bb81064d0cd72bc9f3e5958dcd650b8b5dc",
+      "base": "8d672bf1c58960d6497b6903ab2cffccf770501a",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/507#issuecomment-7926862912"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "509",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/509",
+      "head": "4df71bb61a209bc806fa0a053e96927dd243655b",
+      "base": "2886d4e77db73e09cbcab091f3cea0fe19cd3812",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/509#issuecomment-7850278713"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "510",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/510",
+      "head": "dfae0c9e77486223adae3ca0e0bd0fe3656197d1",
+      "base": "862fd3a920d0e8418b1b179d194dc851a42078d5",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/510#issuecomment-7902010440"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "513",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/513",
+      "head": "56bd997a61057262897bf83c4318e30427222ccc",
+      "base": "25f568fdb9482cce46c2da6a95897ab27eb1e6eb",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/513#issuecomment-7918396964"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "514",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/514",
+      "head": "9c13ff2229606676d920c4870406957077f45447",
+      "base": "e5ca133f1b25b28ac697c3de8e6d6481f337553b",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/514#issuecomment-7922053165"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "515",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/515",
+      "head": "73fdb44d2533d07846750017e3fcfc6d5ec27d8e",
+      "base": "8d672bf1c58960d6497b6903ab2cffccf770501a",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/515#issuecomment-7926775347"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "516",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/516",
+      "head": "bc78b5f6ca607068d34dad5c97b0d65407d5d2d7",
+      "base": "d3d260ee3076bb7960258e482b7251eaedca3210",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/516#issuecomment-7935377728"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "524",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/524",
+      "head": "57b1dccf4784601a374defbb7dff38c13efc7371",
+      "base": "7f936b625d02620f69af487640b614c8afb0c57a",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/524#issuecomment-7991584761"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "526",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/526",
+      "head": "8b5397a08ba49deca714d4b2a024838a5c9eb61b",
+      "base": "7f936b625d02620f69af487640b614c8afb0c57a",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/526#issuecomment-7994041187"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "527",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/527",
+      "head": "bb63781bb64900c1fd385dc8da8997a18af9f83a",
+      "base": "7f936b625d02620f69af487640b614c8afb0c57a",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/527#issuecomment-7994075400"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "529",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/529",
+      "head": "8a7650d268d8e60385e000dc0e72a800d571ef2c",
+      "base": "7f936b625d02620f69af487640b614c8afb0c57a",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/529#issuecomment-7995199082"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "530",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/530",
+      "head": "edd9a6c25e3fdc1fec9521a09d2ebdaa33e5a33c",
+      "base": "10c008e2ece7643e62360b443b5cd0ecb3d5cc37",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/530#issuecomment-7996033392"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "532",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/532",
+      "head": "9249152819a0e79e178a7e173eff42d13c70b98e",
+      "base": "deba5663c62cd218147eeca7afbaec4b016a9bbe",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/532#issuecomment-7998083761"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "533",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/533",
+      "head": "b0a2339d50d462d5c8acf9c670173a4ca1266f21",
+      "base": "ea98676f8280c10678d398e58dcf29f9364388f5",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/533#issuecomment-8000786863"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "534",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/534",
+      "head": "c1e0f2af7c7d57264d47f507313ca49219176e52",
+      "base": "ea98676f8280c10678d398e58dcf29f9364388f5",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/534#issuecomment-8002510991"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "536",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/536",
+      "head": "79780545d1b18f593d142beacd3251e680a5ed6a",
+      "base": "5d20ea8ca5ce8dc534e0dc75c3bb2890e5b989a2",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/536#issuecomment-8004235993"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "537",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/537",
+      "head": "01eba6ee959d8489b22c6187459a2ffc123af414",
+      "base": "4a6d8ccdef935e3894908407db1f35f0ff2017cc",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/537#issuecomment-8006955364"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "538",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/538",
+      "head": "837df01e2c53211b402934d4b6c5d04bb4307a10",
+      "base": "ffcaed31883018f7d552cdd7c27e666275cdd218",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/538#issuecomment-8009159378"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "539",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/539",
+      "head": "5cc3a25c74776f4f89601018f6acc9f18b151153",
+      "base": "ffcaed31883018f7d552cdd7c27e666275cdd218",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/539#issuecomment-8009772783"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "543",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/543",
+      "head": "9307933d7377cc5e2651e4841f72f03ea035c33d",
+      "base": "1747e96b9c33495ca2bbe13be9df17cbeaec90e4",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/543#issuecomment-8033649343"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "544",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/544",
+      "head": "57ece183b9305aacb1269867316e37b00d3bc5b2",
+      "base": "feb39ef3a4a3fa2bc749ccdc72a132b9d7fc090d",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/544#issuecomment-8042698923"
+      ],
+      "accepted_findings": null
+    },
+    {
+      "id": "551",
+      "url": "https://github.com/MiXaiLL76/auto_ai_router/pull/551",
+      "head": "a8605c1cb47ef0cb2eaf1b0a350b62534f42dbc9",
+      "base": "a765e5892fbd712dbf387edf2c3218aa9e05a757",
+      "qodo_results": [
+        "https://github.com/MiXaiLL76/auto_ai_router/pull/551#issuecomment-8066145732"
+      ],
+      "accepted_findings": null
+    }
+  ]
+}

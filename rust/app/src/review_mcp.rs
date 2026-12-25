@@ -1,11 +1,12 @@
 //! Receive a validated review from OpenCode over a local stdio MCP connection.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use rmcp::{
     ServiceExt, handler::server::common::schema_for_input, handler::server::wrapper::Parameters,
-    tool, tool_router, transport::stdio,
+    schemars, tool, tool_router, transport::stdio,
 };
 use serde_json::Value;
 
@@ -16,10 +17,48 @@ pub const MODE: &str = "--internal-review-mcp";
 #[derive(Clone)]
 struct ReviewResultServer {
     destination: PathBuf,
+    worktree: Option<PathBuf>,
 }
 
 #[tool_router(server_handler)]
 impl ReviewResultServer {
+    #[tool(description = "Show up to 20 commits from the local checkout, optionally for a file")]
+    fn git_log(&self, Parameters(input): Parameters<HistoryInput>) -> Result<String, String> {
+        let path = input.path.as_deref().map(repository_path).transpose()?;
+        let mut args = vec!["log", "-20", "--no-show-signature", "--format=%h %as %s"];
+        if let Some(path) = path {
+            args.extend(["--", path]);
+        }
+        self.read_git(&args, false)
+    }
+
+    #[tool(description = "Show Git blame for up to 100 lines of a tracked file")]
+    fn git_blame(&self, Parameters(input): Parameters<BlameInput>) -> Result<String, String> {
+        let path = repository_path(&input.path)?;
+        if input.start == 0 || input.end < input.start || input.end - input.start >= 100 {
+            return Err("Supply a valid 1-based line range of at most 100 lines".into());
+        }
+        let range = format!("{},{}", input.start, input.end);
+        self.read_git(&["blame", "-L", &range, "HEAD", "--", path], false)
+    }
+
+    #[tool(description = "Search tracked files in the checked-out commit for a literal string")]
+    fn search_repository(
+        &self,
+        Parameters(input): Parameters<SearchInput>,
+    ) -> Result<String, String> {
+        if input.query.is_empty()
+            || input.query.len() > 1024
+            || input.query.contains(['\n', '\r', '\0'])
+        {
+            return Err("Supply a single-line literal search term of 1–1024 bytes".into());
+        }
+        self.read_git(
+            &["grep", "-I", "-n", "-F", "-e", &input.query, "HEAD", "--"],
+            true,
+        )
+    }
+
     #[tool(
         description = "Submit the complete final PR review, with an empty findings list if there are no issues",
         input_schema = schema_for_input::<PrReview>().expect("valid review tool schema")
@@ -54,7 +93,92 @@ impl ReviewResultServer {
     }
 }
 
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct HistoryInput {
+    path: Option<String>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct BlameInput {
+    path: String,
+    start: u64,
+    end: u64,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct SearchInput {
+    query: String,
+}
+
+fn repository_path(path: &str) -> Result<&str, String> {
+    use std::path::Component;
+
+    if path.is_empty()
+        || !Path::new(path).components().all(|part| {
+            matches!(
+                part, Component::Normal(name) if name != ".git"
+            )
+        })
+    {
+        return Err("Supply a file path relative to the repository root".into());
+    }
+    Ok(path)
+}
+
 impl ReviewResultServer {
+    fn read_git(&self, args: &[&str], empty_on_no_match: bool) -> Result<String, String> {
+        const LIMIT: u64 = 24 * 1024;
+        let worktree = self
+            .worktree
+            .as_ref()
+            .ok_or("Repository tools require a prepared checkout")?;
+        let mut child = Command::new("git")
+            .current_dir(worktree)
+            .args([
+                "--no-pager",
+                "--no-optional-locks",
+                "--literal-pathspecs",
+                "-c",
+                "core.fsmonitor=false",
+            ])
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        let mut bytes = Vec::new();
+        let read = child
+            .stdout
+            .take()
+            .ok_or("Missing Git output")?
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes);
+        let truncated = bytes.len() as u64 > LIMIT;
+        if truncated || read.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait().map_err(|error| error.to_string())?;
+        read.map_err(|error| error.to_string())?;
+        if truncated {
+            bytes.truncate(LIMIT as usize);
+            return Ok(format!(
+                "{}\n[Output truncated]",
+                String::from_utf8_lossy(&bytes)
+            ));
+        }
+        if status.success() {
+            Ok(String::from_utf8_lossy(&bytes).into_owned())
+        } else if empty_on_no_match && status.code() == Some(1) {
+            Ok("No matches.".into())
+        } else {
+            Err(format!(
+                "Git {} failed in this checkout ({status})",
+                args[0]
+            ))
+        }
+    }
+
     fn save(&self, review: PrReview) -> Result<(), String> {
         let mut file = tempfile::NamedTempFile::new_in(
             self.destination
@@ -127,11 +251,16 @@ pub async fn serve_if_requested() -> Option<std::process::ExitCode> {
     if args.next().as_deref() != Some(std::ffi::OsStr::new(MODE)) {
         return None;
     }
-    let Some(destination) = args.next().filter(|_| args.next().is_none()) else {
+    let Some(destination) = args.next() else {
         return Some(std::process::ExitCode::FAILURE);
     };
+    let worktree = args.next().map(PathBuf::from);
+    if args.next().is_some() {
+        return Some(std::process::ExitCode::FAILURE);
+    }
     let server = ReviewResultServer {
         destination: PathBuf::from(destination),
+        worktree,
     };
     let destination = server.destination.clone();
     record(
@@ -161,12 +290,12 @@ pub async fn serve_if_requested() -> Option<std::process::ExitCode> {
     })
 }
 
-pub(crate) fn engine_config(destination: &Path) -> std::io::Result<Value> {
+pub(crate) fn engine_config(destination: &Path, worktree: &Path) -> std::io::Result<Value> {
     Ok(serde_json::json!({
         "mcp": {"servers": {"pr_result": {
             "type": "local",
             "codemode": false,
-            "command": [std::env::current_exe()?, MODE, destination],
+            "command": [std::env::current_exe()?, MODE, destination, worktree],
         }}},
     }))
 }

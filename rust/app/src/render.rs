@@ -25,6 +25,16 @@ const FOOTER: &str = concat!(
     "\">open-pr-agent</a></sub>\n"
 );
 
+/// Present severity consistently wherever a finding is published.
+pub(crate) fn severity_prefix(severity: Option<&str>) -> &'static str {
+    match severity {
+        Some("high") => "🔴 High · ",
+        Some("medium") => "🟠 Medium · ",
+        Some("low") => "🔵 Low · ",
+        _ => "",
+    }
+}
+
 /// Render the full review markdown, GFM tables when supported.
 pub fn render_review_markdown(review: &Value, gfm: bool, intro: bool) -> String {
     let mut text = String::from("## PR Reviewer Guide 🔍\n\n");
@@ -185,7 +195,8 @@ fn render_key_issues(text: &mut String, value: &Value) {
         };
         let header = field("issue_header");
         let content = field("issue_content");
-        let mut issue_str = format!("<strong>{header}</strong><br>{content}");
+        let severity = severity_prefix(issue.get("severity").and_then(Value::as_str));
+        let mut issue_str = format!("<strong>{severity}{header}</strong><br>{content}");
         let improved = raw_field("improved_code");
         if !improved.trim().is_empty() {
             let fix = improved.trim_end();
