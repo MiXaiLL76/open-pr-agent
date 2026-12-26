@@ -14,7 +14,7 @@ there are no LLM keys or direct model calls in the project itself.
 
 | Command | What you get |
 |---|---|
-| `review` | Key issues (inline on GitHub), security notes, test gaps |
+| `review` | Key issues, security notes and test gaps, with optional inline comments on GitHub and GitLab |
 | `describe` | A rewritten PR title and description |
 | `improve` | The review, with ready-made fixes where possible |
 | `ask "..."` | An answer to a question about the PR, in a comment |

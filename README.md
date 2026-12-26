@@ -10,8 +10,8 @@
 [![CI](https://github.com/MiXaiLL76/open-pr-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/MiXaiLL76/open-pr-agent/actions/workflows/ci.yml)
 [![Documentation](https://github.com/MiXaiLL76/open-pr-agent/actions/workflows/docs.yml/badge.svg?branch=main)](https://github.com/MiXaiLL76/open-pr-agent/actions/workflows/docs.yml)
 
-AI reviewer for pull requests. For every PR it posts a review: the key issues
-(with inline comments on GitHub), review effort and labels.
+AI reviewer for pull requests. Reviews include key issues, review effort and
+labels. Inline comments are optional on GitHub and GitLab.
 
 Written in Rust. The model engine is [opencode](https://opencode.ai).
 open-pr-agent stores no LLM keys itself — models and access are configured in
