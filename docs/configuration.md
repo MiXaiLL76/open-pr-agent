@@ -44,6 +44,16 @@ have no effect.
 | `require_security_review` | `true` | Only post the security label when a verdict exists |
 | `enable_intro_text` | `true` | Add an intro line to the review markdown |
 
+For example, enable eligible inline findings and require confidence of at
+least 7 out of 10:
+
+```sh
+export PR_REVIEWER__INLINE_KEY_ISSUES=true
+export PR_REVIEWER__MIN_FINDING_CONFIDENCE=7
+```
+
+In a `docker run` workflow, pass each setting with `-e VARIABLE_NAME`.
+
 ## `[config]`
 
 | Key | Default | Meaning |
@@ -81,12 +91,13 @@ See [Engine](https://mixaill76.github.io/open-pr-agent/engine/). Keys: `binary`,
 |---|---|
 | `PR_AGENT_LLM_BASE_URL` | OpenAI-compatible endpoint for the review model |
 | `PR_AGENT_LLM_API_KEY` | its API key |
-| `PR_AGENT_MODEL` | model as `provider/model` (e.g. `litellm/deepseek-v41-flash`) |
+| `PR_AGENT_MODEL` | Model ID from the endpoint (e.g. `gpt-oss`) |
 
-Set all three or none. When set, open-pr-agent builds the engine config from the
-project's `.open-pr-agent/opencode.jsonc` plus this provider (see
-[Engine](https://mixaill76.github.io/open-pr-agent/engine/#model-selection-and-engine-config)). An existing
-`OPENCODE_CONFIG` wins: open-pr-agent then never touches the engine config.
+Set all three to inject the provider into the generated OpenCode config.
+The wrapper loads `.open-pr-agent/opencode.jsonc` from its working directory
+only when `PR_AGENT_ALLOW_PROJECT_OPENCODE_CONFIG=true`. Set `OPENCODE_CONFIG`
+to the path of a complete operator-owned config to take precedence over both
+sources. See [Engine](engine.md#model-selection-and-engine-config).
 
 ## Webhook server secrets
 

@@ -3,7 +3,8 @@
 # Copy into .gitlab-ci.yml (or `include:` it) and set the CI variables below.
 # Requires a self-hosted Linux runner with the Docker executor.
 # Set PR_AGENT_GITLAB_TOKEN, PR_AGENT_LLM_BASE_URL, PR_AGENT_LLM_API_KEY
-# and PR_AGENT_MODEL as CI variables. PR_AGENT_IMAGE can override the published image.
+# and PR_AGENT_MODEL as CI variables. Set GITLAB__URL for self-managed GitLab.
+# PR_AGENT_IMAGE can override the published image.
 
 pr-agent-review:
   image:
@@ -20,10 +21,6 @@ pr-agent-review:
   variables:
     PR_AGENT_IMAGE: ghcr.io/mixaill76/open-pr-agent:latest
     GITLAB__USER_TOKEN: $PR_AGENT_GITLAB_TOKEN
-    # LLM endpoint for the engine config open-pr-agent builds; all three or none.
-    PR_AGENT_LLM_BASE_URL: $PR_AGENT_LLM_BASE_URL
-    PR_AGENT_LLM_API_KEY: $PR_AGENT_LLM_API_KEY
-    PR_AGENT_MODEL: $PR_AGENT_MODEL
 
   before_script:
     - |

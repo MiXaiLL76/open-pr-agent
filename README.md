@@ -37,7 +37,8 @@ and closed only with a stated reason.
 
 ## Quick start on GitHub
 
-You need a self-hosted Linux runner with Docker.
+This workflow uses a self-hosted Linux x64 runner with Docker. It reviews
+ready PRs from the same repository targeting `dev` or `main` by default.
 
 **1.** Use the [published container image](https://github.com/MiXaiLL76/open-pr-agent/pkgs/container/open-pr-agent) from GHCR:
 
@@ -53,8 +54,7 @@ to `.github/workflows/pr-agent.yml`. It already uses the published image.
 - `PR_AGENT_LLM_BASE_URL` — OpenAI-compatible endpoint (e.g.
   `https://llm.example.com/v1`)
 - `PR_AGENT_LLM_API_KEY` — its API key
-- `PR_AGENT_MODEL` — model as `provider/model`, e.g.
-  `litellm/deepseek-v41-flash`
+- `PR_AGENT_MODEL` — model ID from that endpoint, e.g. `gpt-oss`
 
 open-pr-agent builds the engine config from these variables. To use an
 operator-owned config or enable project MCP servers, see the
