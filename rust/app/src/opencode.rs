@@ -1434,8 +1434,12 @@ fn parse_agent_events(stdout: &[u8], require_text: bool) -> Result<AgentReply, O
                 if part["tool"].as_str() == Some("read")
                     && part.pointer("/state/status").and_then(Value::as_str) == Some("completed")
                     && let Some(path) = part
-                        .pointer("/state/input/filePath")
+                        .pointer("/state/input/path")
                         .and_then(Value::as_str)
+                        .or_else(|| {
+                            part.pointer("/state/input/filePath")
+                                .and_then(Value::as_str)
+                        })
                 {
                     reply.usage.opened_files.insert(PathBuf::from(path));
                 }
@@ -1670,6 +1674,22 @@ esac
         );
         let reply = parse_agent_reply(stream.as_bytes()).unwrap();
         assert_eq!(reply.text, "review:\n  relevant_tests: No");
+    }
+
+    #[test]
+    fn records_successful_reads_from_current_and_legacy_events() {
+        let stream = concat!(
+            r#"{"type":"tool_use","part":{"tool":"read","state":{"status":"completed","input":{"path":"src/new.rs"}}}}"#,
+            "\n",
+            r#"{"type":"tool_use","part":{"tool":"read","state":{"status":"completed","input":{"filePath":"src/old.rs"}}}}"#,
+            "\n",
+            r#"{"type":"tool_use","part":{"tool":"read","state":{"status":"error","input":{"path":"src/missing.rs"}}}}"#,
+        );
+        let reply = parse_agent_events(stream.as_bytes(), false).unwrap();
+        assert_eq!(
+            reply.usage.opened_files,
+            [PathBuf::from("src/new.rs"), PathBuf::from("src/old.rs")].into()
+        );
     }
 
     #[test]
