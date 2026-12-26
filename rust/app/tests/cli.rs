@@ -1354,6 +1354,8 @@ fn review_mcp_validates_and_saves_multiline_code() {
     let mut child = Command::new(BIN)
         .arg("--internal-review-mcp")
         .arg(&result)
+        .arg(dir.path())
+        .args(["0", "1200"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -1384,7 +1386,24 @@ fn review_mcp_validates_and_saves_multiline_code() {
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(
         names,
-        ["save_result", "git_log", "git_blame", "search_repository"].into()
+        [
+            "save_result",
+            "git_log",
+            "git_blame",
+            "search_repository",
+            "check_time"
+        ]
+        .into()
+    );
+    let reminder = request(serde_json::json!({
+        "jsonrpc":"2.0","id":6,"method":"tools/call",
+        "params":{"name":"check_time","arguments":{}}
+    }));
+    assert!(
+        reminder["result"]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("95% elapsed.")),
+        "{reminder}"
     );
 
     let tool_call = |id, review: serde_json::Value| {

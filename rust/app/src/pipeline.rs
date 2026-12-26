@@ -3972,7 +3972,9 @@ fn complete_review(
     } else {
         let prompt = format!(
             "{task}When your investigation is complete, submit the complete review by calling \
-pr_result_save_result once with the review object. Include an empty key_issues_to_review list if \
+pr_result_save_result once with the review object. Call pr_result_check_time before each new \
+batch of investigation and before finalizing. Follow its reminders at 60%, 80%, and 95% \
+of the time budget. Include an empty key_issues_to_review list if \
 there are no findings. Include the review effort (1–5), risk level (low, medium, high), \
 merge recommendation (no_concerns_found, needs_review, changes_required), relevant_tests (Yes or No), \
 and security_concerns (No when there are none). Use pr_result_git_log, pr_result_git_blame, and \

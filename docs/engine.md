@@ -25,6 +25,14 @@ While opencode runs, open-pr-agent logs progress every 10 seconds. Token counts 
 the completed steps; until usage arrives, the log shows elapsed time and step
 count.
 
+During MCP-backed reviews, the agent checks its remaining time with
+`pr_result_check_time` between batches of investigation. At 60% of the review
+budget it narrows its investigation, at 80% it prepares the final review, and
+at 95% it is instructed to submit the verified findings immediately.
+Thresholds use the effective `OPENCODE__TIMEOUT_SECONDS` value. The agent
+receives the current reminder at its next check, so a long model response can
+delay delivery.
+
 ## The pr-reviewer agent
 
 `rust/app/settings/agents/pr-reviewer.md` is embedded into the binary
