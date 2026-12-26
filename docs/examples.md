@@ -6,7 +6,7 @@ by default. Set a specific tag or digest for a fixed version.
 
 | File | Host / trigger | What it does |
 |---|---|---|
-| [github-workflow-review.yml](https://github.com/MiXaiLL76/open-pr-agent/blob/main/examples/github-workflow-review.yml) | GitHub, `pull_request` | Auto-review every opened, updated or reopened PR |
+| [github-workflow-review.yml](https://github.com/MiXaiLL76/open-pr-agent/blob/main/examples/github-workflow-review.yml) | GitHub, `pull_request` | Auto-review ready PRs from the same repository targeting `dev` or `main` |
 | [github-workflow-commands.yml](https://github.com/MiXaiLL76/open-pr-agent/blob/main/examples/github-workflow-commands.yml) | GitHub, `issue_comment` | `/review`, `/describe`, `/ask <question>` in PR comments |
 | [gitlab-ci-review.yml](https://github.com/MiXaiLL76/open-pr-agent/blob/main/examples/gitlab-ci-review.yml) | GitLab CI, `merge_request_event` | Auto-review every MR push |
 | [gitlab-webhook-compose.yml](https://github.com/MiXaiLL76/open-pr-agent/blob/main/examples/gitlab-webhook-compose.yml) | GitLab webhook | Long-running `pr_agent_server` reacting to MR events |
@@ -65,11 +65,15 @@ For project MCP configuration and its opt-in flag, see the
 `GITHUB__USER_TOKEN` comes from `${{ github.token }}` — enough for comments,
 reviews and labels on the same repository.
 
+For the GitHub Docker Action, use the `thread_resolve_token` input to supply
+a separate GitHub user token for resolving review threads.
+
 ## GitLab CI variables
 
 | Variable | Meaning |
 |---|---|
 | `PR_AGENT_GITLAB_TOKEN` | Project access token with `api` scope (masked) |
+| `GITLAB__URL` | GitLab instance URL for self-managed installations |
 | `PR_AGENT_LLM_BASE_URL` / `PR_AGENT_LLM_API_KEY` / `PR_AGENT_MODEL` | Engine model |
 | `PR_AGENT_IMAGE` | Optional image override, defaults to `ghcr.io/mixaill76/open-pr-agent:latest` |
 
@@ -77,6 +81,11 @@ GitLab jobs run inside the image itself (no `docker run` indirection). The MR
 URL is `$CI_MERGE_REQUEST_PROJECT_URL/-/merge_requests/$CI_MERGE_REQUEST_IID`.
 
 ## The webhook service
+
+From the repository root, set `PR_AGENT_GITLAB_TOKEN`,
+`GITLAB_WEBHOOK_SECRET` and the three model variables, then run
+`docker compose -f examples/gitlab-webhook-compose.yml up -d`.
+Set `GITLAB__URL` to your instance URL for self-managed GitLab.
 
 `gitlab-webhook-compose.yml` runs `pr_agent_server` (the image's second binary)
 as a compose service. GitLab posts MR events to `POST /gitlab/webhook` with the

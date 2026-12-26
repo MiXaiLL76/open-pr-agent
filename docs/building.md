@@ -44,3 +44,14 @@ make build
 
 The binaries are in `rust/target/release/`. Use `make help` for the full list
 of development targets.
+
+## Preview the documentation locally
+
+```sh
+make docs-install
+make docs-serve
+```
+
+Open `http://localhost:8000`. If port 8000 is in use, run
+`make docs-serve DOCS_ADDR=127.0.0.1:8001` and open `http://127.0.0.1:8001`.
+Use `make docs-build` to build the static site into `site/`.

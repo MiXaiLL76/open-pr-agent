@@ -58,8 +58,10 @@ docker-push: ## Push the container image (IMAGE and TAG variables)
 docs-install: ## Install the docs builder
 	$(PYTHON) -m pip install -r requirements-docs.txt
 
-docs-serve: ## Serve the docs with live reload
-	$(ZENSICAL) serve
+DOCS_ADDR ?= localhost:8000
+
+docs-serve: ## Serve the docs with live reload (DOCS_ADDR=localhost:8000)
+	$(ZENSICAL) serve --dev-addr "$(DOCS_ADDR)"
 
 docs-build: ## Build the static docs site into site/
 	$(ZENSICAL) build --clean
