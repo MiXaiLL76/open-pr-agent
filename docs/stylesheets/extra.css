@@ -1,0 +1,96 @@
+/* Use a neutral palette, blue links and system monospace fonts. */
+:root {
+  --md-text-font: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  --md-code-font: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+
+[data-md-color-scheme="default"] {
+  --opa-bg: #fbfbfb;
+  --opa-raised: #ffffff;
+  --opa-weak: #f5f5f5;
+  --opa-line: #e0e0e0;
+  --opa-muted: #6b6b6b;
+  --opa-text: #3a3a3a;
+  --opa-strong: #161616;
+  --opa-link: #3b5cf6;
+}
+[data-md-color-scheme="slate"] {
+  --opa-bg: #0c0c0c;
+  --opa-raised: #161616;
+  --opa-weak: #1a1a1a;
+  --opa-line: #2e2e2e;
+  --opa-muted: #8f8f8f;
+  --opa-text: #c4c4c4;
+  --opa-strong: #fafafa;
+  --opa-link: #6b8fff;
+}
+[data-md-color-scheme="default"],
+[data-md-color-scheme="slate"] {
+  --md-default-bg-color: var(--opa-bg);
+  --md-default-fg-color: var(--opa-strong);
+  --md-default-fg-color--light: var(--opa-muted);
+  --md-default-fg-color--lighter: var(--opa-line);
+  --md-default-fg-color--lightest: var(--opa-line);
+  --md-primary-fg-color: var(--opa-bg);
+  --md-primary-fg-color--light: var(--opa-weak);
+  --md-primary-fg-color--dark: var(--opa-bg);
+  --md-primary-bg-color: var(--opa-strong);
+  --md-primary-bg-color--light: var(--opa-muted);
+  --md-accent-fg-color: var(--opa-link);
+  --md-typeset-color: var(--opa-text);
+  --md-typeset-a-color: var(--opa-link);
+  --md-code-bg-color: var(--opa-weak);
+  --md-code-fg-color: var(--opa-strong);
+  --md-footer-bg-color: var(--opa-bg);
+  --md-footer-bg-color--dark: var(--opa-bg);
+  --md-footer-fg-color: var(--opa-strong);
+  --md-footer-fg-color--light: var(--opa-muted);
+  --md-footer-fg-color--lighter: var(--opa-muted);
+}
+
+/* Flat surfaces with hairlines instead of shadows. */
+.md-header,
+.md-tabs {
+  box-shadow: none;
+  border-bottom: 1px solid var(--opa-line);
+}
+.md-footer { border-top: 1px solid var(--opa-line); }
+
+.md-typeset { font-size: 0.72rem; line-height: 1.65; }
+.md-typeset h1,
+.md-typeset h2,
+.md-typeset h3 { color: var(--opa-strong); font-weight: 700; letter-spacing: 0; }
+.md-typeset h1 { font-size: 1.5em; }
+.md-typeset h2 { font-size: 1.2em; }
+.md-typeset h3 { font-size: 1.05em; }
+.md-typeset a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.md-typeset code,
+.md-typeset pre > code { border-radius: 3px; }
+.md-typeset .highlight pre,
+.md-typeset pre > code { border: 1px solid var(--opa-line); }
+.md-typeset table:not([class]) {
+  border: 1px solid var(--opa-line);
+  border-radius: 5px;
+  box-shadow: none;
+  font-size: 0.68rem;
+}
+.md-typeset table:not([class]) th {
+  background: var(--opa-weak);
+  color: var(--opa-muted);
+  font-weight: 400;
+}
+.md-typeset table:not([class]) td,
+.md-typeset table:not([class]) th { border-color: var(--opa-line); }
+.md-typeset .admonition,
+.md-typeset details {
+  border: 1px solid var(--opa-line);
+  border-left: 2px solid var(--opa-link);
+  border-radius: 3px;
+  box-shadow: none;
+  background: var(--opa-raised);
+}
+
+/* The wordmark comes in two drawings; show the one for the current scheme. */
+.md-typeset img[src*="assets/logo-"] { display: block; margin: 0.5rem 0 1.5rem; }
+[data-md-color-scheme="default"] .md-typeset img[src$="#only-dark"],
+[data-md-color-scheme="slate"] .md-typeset img[src$="#only-light"] { display: none; }

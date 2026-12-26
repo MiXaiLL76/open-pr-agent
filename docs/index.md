@@ -1,3 +1,6 @@
+![Open PR Agent](assets/logo-light.svg#only-light){ width="420" }
+![Open PR Agent](assets/logo-dark.svg#only-dark){ width="420" }
+
 # open-pr-agent
 
 **AI reviewer for pull requests**, powered by the
