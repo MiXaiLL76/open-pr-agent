@@ -1094,6 +1094,8 @@ fn is_executable(path: &str) -> bool {
 struct EngineProgress {
     steps: u64,
     input: Option<u64>,
+    cache_read: Option<u64>,
+    cache_write: Option<u64>,
     output: Option<u64>,
     reasoning: Option<u64>,
 }
@@ -1104,16 +1106,15 @@ impl EngineProgress {
             return;
         }
         self.steps += 1;
-        let tokens = event.get("part").unwrap_or(event).get("tokens");
-        for (total, kind) in [
-            (&mut self.input, "input"),
-            (&mut self.output, "output"),
-            (&mut self.reasoning, "reasoning"),
+        let tokens = &event.get("part").unwrap_or(event)["tokens"];
+        for (total, count) in [
+            (&mut self.input, &tokens["input"]),
+            (&mut self.cache_read, &tokens["cache"]["read"]),
+            (&mut self.cache_write, &tokens["cache"]["write"]),
+            (&mut self.output, &tokens["output"]),
+            (&mut self.reasoning, &tokens["reasoning"]),
         ] {
-            if let Some(count) = tokens
-                .and_then(|tokens| tokens.get(kind))
-                .and_then(Value::as_u64)
-            {
+            if let Some(count) = count.as_u64() {
                 *total = Some(total.unwrap_or(0).saturating_add(count));
             }
         }
@@ -1122,8 +1123,10 @@ impl EngineProgress {
     fn log(&self, phase: &str, elapsed: Duration) {
         let mut counts = Vec::new();
         for (kind, count) in [
-            ("input", self.input),
-            ("output", self.output),
+            ("in", self.input),
+            ("cache", self.cache_read),
+            ("out", self.output),
+            ("cache_write", self.cache_write.filter(|&count| count > 0)),
             ("reasoning", self.reasoning),
         ] {
             if let Some(count) = count {
@@ -1563,13 +1566,20 @@ mod tests {
         let mut progress = EngineProgress::default();
         for event in [
             serde_json::json!({"type":"step_start","part":{"tokens":{"input":900}}}),
-            serde_json::json!({"type":"step_finish","part":{"tokens":{"input":10,"output":4}}}),
-            serde_json::json!({"part":{"type":"step-finish","tokens":{"input":20}}}),
+            serde_json::json!({"type":"step_finish","part":{"tokens":{
+                "input":10,"output":4,"cache":{"read":0,"write":8}
+            }}}),
+            serde_json::json!({"part":{"type":"step-finish","tokens":{
+                "input":20,"cache":{"read":15,"write":0}
+            }}}),
+            serde_json::json!({"type":"step_finish","tokens":{"cache":{"read":5}}}),
         ] {
             progress.observe(&event);
         }
-        assert_eq!(progress.steps, 2);
+        assert_eq!(progress.steps, 3);
         assert_eq!(progress.input, Some(30));
+        assert_eq!(progress.cache_read, Some(20));
+        assert_eq!(progress.cache_write, Some(8));
         assert_eq!(progress.output, Some(4));
         assert_eq!(progress.reasoning, None);
     }
