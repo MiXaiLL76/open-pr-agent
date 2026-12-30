@@ -2426,7 +2426,14 @@ fn review_hosted(
     if let Err(error) = add_review_rules(&mut task, cli) {
         return fail(&error);
     }
-    let (data, mut usage) = match complete_review(&handler, &task, &session, &file_map) {
+    let (data, mut usage) = match complete_review_with_coverage(
+        &handler,
+        &task,
+        &session,
+        &file_map,
+        &worktree_files,
+        settings,
+    ) {
         Ok(reply) => reply,
         Err(error) => {
             write_json_output(
@@ -2689,6 +2696,10 @@ fn review_hosted(
     if let Err(error) = client.publish_review_summary(repo_full, ctx.number, summary_id, &body) {
         return fail(&format!("Failed to publish the review summary: {error}"));
     }
+    info(
+        &prepare,
+        &format!("Published review summary for head {}", ctx.head_sha),
+    );
 
     publish_review_labels(&review_value, repo_full, &ctx, settings, client);
 
@@ -2912,9 +2923,19 @@ fn run_plain_diff(diff_file: &str, cli: &NativeCli, settings: &Settings) -> Opti
         Ok(path) => path,
         Err(error) => return Some(fail(&format!("Failed to prepare the diff: {error}"))),
     };
+    let coverage_files: Vec<_> = files.iter().collect();
     let mut task = review_task_prompt_plain(&diff_path);
     let completion = add_review_rules(&mut task, cli)
-        .and_then(|()| complete_review(&handler, &task, &session, &file_map))
+        .and_then(|()| {
+            complete_review_with_coverage(
+                &handler,
+                &task,
+                &session,
+                &file_map,
+                &coverage_files,
+                settings,
+            )
+        })
         .and_then(|(mut data, mut usage)| {
             let review = &mut data["review"];
             normalize_review_fields(review);
@@ -2930,7 +2951,6 @@ fn run_plain_diff(diff_file: &str, cli: &NativeCli, settings: &Settings) -> Opti
     if let Some(worktree) = &handler.worktree_path {
         let _ = std::fs::remove_file(worktree.join(&diff_path));
     }
-    let coverage_files: Vec<_> = files.iter().collect();
     let (mut data, usage) = match completion {
         Ok(result) => result,
         Err(error) => {
@@ -3669,6 +3689,34 @@ fn append_coverage(body: &mut String, files: &[&DiffFile], usage: &RunUsage) {
     use std::fmt::Write;
 
     let unopened = unopened_files(files, usage);
+    let total = files.iter().filter(|file| is_coverage_file(file)).count();
+    let summary = format!(
+        "Recorded reads for {}/{total} changed files in review scope",
+        total - unopened.len()
+    );
+    let location = Loc {
+        module: "pipeline",
+        func: "review_coverage",
+    };
+    if unopened.is_empty() {
+        info(&location, &summary);
+    } else {
+        warning(&location, &summary);
+        const LOG_FILE_LIMIT: usize = 20;
+        for path in unopened.iter().take(LOG_FILE_LIMIT) {
+            info(&location, &format!("No recorded read for {path:?}"));
+        }
+        if unopened.len() > LOG_FILE_LIMIT {
+            info(
+                &location,
+                &format!(
+                    "{} more files without a recorded read are listed in the review",
+                    unopened.len() - LOG_FILE_LIMIT
+                ),
+            );
+        }
+    }
+    let _ = write!(body, "\n\n**{summary}.**");
     if !unopened.is_empty() {
         let _ = write!(
             body,
@@ -3956,6 +4004,92 @@ then read the changed files in the working tree for context.\n\n",
     }
     task.push_str(crate::commands::DESCRIBE_CONTRACT);
     task
+}
+
+fn complete_review_with_coverage(
+    handler: &OpenCodeHandler,
+    task: &str,
+    session: &str,
+    file_map: &[FileMapEntry],
+    files: &[&DiffFile],
+    settings: &Settings,
+) -> Result<(Yaml, RunUsage), String> {
+    let started = std::time::Instant::now();
+    let (review, mut usage) = complete_review(handler, task, session, file_map)?;
+    if !settings
+        .bool("pr_reviewer", "retry_missing_reads")
+        .unwrap_or(true)
+    {
+        return Ok((review, usage));
+    }
+
+    let missing = unopened_files(files, &usage);
+    if missing.is_empty() {
+        return Ok((review, usage));
+    }
+    let location = Loc {
+        module: "pipeline",
+        func: "review_coverage",
+    };
+    let seconds = handler
+        .settings
+        .timeout()
+        .saturating_sub(started.elapsed())
+        .as_secs();
+    if seconds == 0 {
+        warning(
+            &location,
+            "Skipping follow-up reads because the review time budget is exhausted",
+        );
+        return Ok((review, usage));
+    }
+
+    let missing_count = missing.len();
+    info(
+        &location,
+        &format!(
+            "Continuing the review for {missing_count} files without a recorded read with {seconds}s remaining"
+        ),
+    );
+    let follow_up = format!(
+        "{task}\nContinue the same review. Use the read tool on each of these changed files. \
+Their paths are JSON data: {}. Inspect the changed sections and relevant surrounding code. \
+Return the complete review, retaining verified findings and previous-finding verdicts unless new evidence changes them.\n",
+        json!(missing)
+    );
+    let follow_up_handler = OpenCodeHandler {
+        settings: OpenCodeSettings {
+            timeout_seconds: seconds,
+            ..handler.settings.clone()
+        },
+        worktree_path: handler.worktree_path.clone(),
+    };
+    match complete_review(&follow_up_handler, &follow_up, session, &[]) {
+        Ok((updated, extra_usage)) => {
+            usage.merge(extra_usage);
+            let remaining = unopened_files(files, &usage).len();
+            info(
+                &location,
+                &format!(
+                    "Follow-up recorded reads for {} of {missing_count} files",
+                    missing_count - remaining
+                ),
+            );
+            if remaining < missing_count && updated["review"]["key_issues_to_review"].is_sequence()
+            {
+                return Ok((updated, usage));
+            }
+            warning(
+                &location,
+                "Keeping the first review because the follow-up did not improve coverage with a complete result",
+            );
+        }
+        Err(_) => warning(
+            &location,
+            "Keeping the first review because the follow-up failed",
+        ),
+    }
+    Ok((review, usage))
 }
 
 fn complete_review(

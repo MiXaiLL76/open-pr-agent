@@ -45,6 +45,11 @@ case "$*" in
     text='The PR adds a calculator with add and divide methods.'
     ;;
 esac
+case "$*" in
+  *'Their paths are JSON data: ["src/calculator.py"]'*)
+    printf '%s\n' '{"type":"tool_use","part":{"tool":"read","state":{"status":"completed","input":{"path":"src/calculator.py"}}}}'
+    ;;
+esac
 escaped=$(printf '%s' "$text" | sed 's/\\/\\\\/g; s/"/\\"/g')
 printf '{"type":"text","part":{"type":"text","text":"%s"}}\n' "$escaped"
 printf '%s\n' '{"type":"step_finish","part":{"type":"step-finish","cost":0.000137,"tokens":{"input":10,"output":20,"reasoning":0}}}'
@@ -337,6 +342,7 @@ fn run(args: &[&str], envs: &[(&str, &str)], cwd: Option<&std::path::Path>) -> R
     for var in [
         "GITHUB__USER_TOKEN",
         "PR_REVIEWER__INLINE_KEY_ISSUES",
+        "PR_REVIEWER__RETRY_MISSING_READS",
         "GITHUB__BASE_URL",
         "GITHUB__THREAD_RESOLVE_TOKEN",
         "GITHUB_EVENT_NAME",
@@ -409,6 +415,35 @@ fn review_keeps_findings_in_one_summary_by_default() {
     assert_eq!(summaries.len(), 1);
     assert!(summaries[0].2.contains("PR Reviewer Guide"));
     assert!(summaries[0].2.contains("Division without zero check"));
+}
+
+#[test]
+fn review_can_follow_up_on_files_without_a_recorded_read() {
+    let (port, log) = spawn_server(Arc::new(github_respond));
+    let out = run(
+        &["--pr_url", "https://github.com/org/repo/pull/123", "review"],
+        &[
+            ("GITHUB__USER_TOKEN", "stub-token"),
+            ("GITHUB__BASE_URL", &format!("http://127.0.0.1:{port}")),
+            (
+                "OPENCODE__BINARY",
+                engine_stub("follow-up-reads").to_str().unwrap(),
+            ),
+        ],
+        None,
+    );
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert!(
+        out.stdout
+            .contains("Follow-up recorded reads for 1 of 1 files")
+    );
+    let log = log.lock().unwrap();
+    let summary = log
+        .iter()
+        .find(|(method, path, _)| method == "POST" && path == "/repos/org/repo/issues/123/comments")
+        .unwrap();
+    assert!(summary.2.contains("Recorded reads for 1/1 changed files"));
+    assert!(summary.2.contains("Division without zero check"));
 }
 
 #[test]
@@ -549,6 +584,7 @@ case "$*" in"#,
             ("GITHUB__BASE_URL", &format!("http://127.0.0.1:{port}")),
             ("OPENCODE__BINARY", path.to_str().unwrap()),
             ("GITHUB__USER_TOKEN", "broken-secret"),
+            ("PR_REVIEWER__RETRY_MISSING_READS", "false"),
         ],
         None,
     );
@@ -925,7 +961,7 @@ fn review_writes_json_artifact() {
     assert_eq!(out.code, 0, "stdout:\n{}", out.stdout);
     let artifact = std::fs::read_to_string(&artifact).expect("json artifact");
     assert!(artifact.contains("\"review\""));
-    assert!(artifact.contains("\"total_tokens\": 30"));
+    assert!(artifact.contains("\"total_tokens\": 60"));
 }
 
 #[test]

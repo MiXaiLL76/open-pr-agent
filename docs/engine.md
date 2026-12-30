@@ -22,9 +22,16 @@ message and reports usage from `step-finish` events. An error event fails the
 run. The output format is defined by the task prompt.
 
 While opencode runs, open-pr-agent logs progress every 10 seconds. The log shows
-elapsed time and completed steps. When OpenCode reports usage, the log includes
+elapsed time, completed steps, and successful `read` calls in the current
+OpenCode process. When OpenCode reports usage, the log includes
 cumulative token counts, including cache reads (`cache`) and nonzero cache writes
 (`cache_write`) when available.
+
+The review summary and job log report how many eligible changed files had a
+recorded read. The job log prints up to 20 paths without a recorded read, and the
+review lists all of them. A recorded read can cover only part of a file and
+does not establish that the agent analyzed it. Reading the combined diff alone
+does not count as reading its individual files.
 
 During MCP-backed reviews, the agent checks its remaining time with
 `pr_result_check_time` between batches of investigation. At 60% of the review

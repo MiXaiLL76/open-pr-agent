@@ -36,6 +36,7 @@ have no effect.
 | `min_finding_confidence` | `0` | Integer threshold from 0 to 10. A positive threshold excludes new findings whose confidence is missing or lower than the threshold. |
 | `full_repository_checkout` | `true` | Fetch the whole repository at the head for the agent's worktree. Needs HTTPS access to the git host with the API token; on failure, or when `false`, the worktree holds only the changed files. |
 | `recheck_published_head` | `false` | Review a head that already has a published review again. Set `PR_REVIEWER__RECHECK_PUBLISHED_HEAD=true` for reviews a person asks for; automatic runs on an unchanged head stay a no-op. |
+| `retry_missing_reads` | `true` | Continue the same review once for changed files without a recorded read using the remaining OpenCode time budget. If the follow-up fails or yields no additional recorded reads, the first review is kept. Set `PR_REVIEWER__RETRY_MISSING_READS=false` to disable the follow-up. |
 | `num_max_findings` | `6` | Most new findings one review reports. Findings carried over from the previous review do not count. |
 | `extra_instructions` | `""` | Operator text appended to the review task |
 | `require_score_review`, `require_todo_scan`, `require_can_be_split_review` | `false` | Ask the reviewer for `score`, `todo_sections`, `can_be_split` |

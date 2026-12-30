@@ -174,6 +174,7 @@ description_issue_regex = ""
 
 
 [pr_reviewer] # /review #
+retry_missing_reads=true # Continue once for changed files without a recorded read, within the original timeout
 # enable/disable features
 require_score_review=false
 require_tests_review=true
