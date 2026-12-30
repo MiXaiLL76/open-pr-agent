@@ -1093,6 +1093,7 @@ fn is_executable(path: &str) -> bool {
 #[derive(Default)]
 struct EngineProgress {
     steps: u64,
+    reads: u64,
     input: Option<u64>,
     cache_read: Option<u64>,
     cache_write: Option<u64>,
@@ -1102,6 +1103,11 @@ struct EngineProgress {
 
 impl EngineProgress {
     fn observe(&mut self, event: &Value) {
+        if matches!(event_type(event), Some("tool_use" | "tool-use"))
+            && completed_read_path(event.get("part").unwrap_or(event)).is_some()
+        {
+            self.reads += 1;
+        }
         if !matches!(event_type(event), Some("step_finish" | "step-finish")) {
             return;
         }
@@ -1144,9 +1150,10 @@ impl EngineProgress {
                 func: "run",
             },
             &format!(
-                "OpenCode {phase} after {}s; {} completed steps; {tokens}",
+                "OpenCode {phase} after {}s; {} completed steps; {} successful read calls; {tokens}",
                 elapsed.as_secs(),
-                self.steps
+                self.steps,
+                self.reads
             ),
         );
     }
@@ -1397,6 +1404,20 @@ fn event_type(event: &Value) -> Option<&str> {
         .or_else(|| event.pointer("/part/type").and_then(Value::as_str))
 }
 
+fn completed_read_path(part: &Value) -> Option<&str> {
+    if part["tool"].as_str() != Some("read")
+        || part.pointer("/state/status").and_then(Value::as_str) != Some("completed")
+    {
+        return None;
+    }
+    part.pointer("/state/input/path")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            part.pointer("/state/input/filePath")
+                .and_then(Value::as_str)
+        })
+}
+
 /// Parse the JSONL stream `opencode run --format json` prints: one event per
 /// line, the payload under `part`. Keep text from the final assistant
 /// message and collect usage from step-finish events.
@@ -1431,16 +1452,7 @@ fn parse_agent_events(stdout: &[u8], require_text: bool) -> Result<AgentReply, O
                 }
             }
             Some("tool_use" | "tool-use") => {
-                if part["tool"].as_str() == Some("read")
-                    && part.pointer("/state/status").and_then(Value::as_str) == Some("completed")
-                    && let Some(path) = part
-                        .pointer("/state/input/path")
-                        .and_then(Value::as_str)
-                        .or_else(|| {
-                            part.pointer("/state/input/filePath")
-                                .and_then(Value::as_str)
-                        })
-                {
+                if let Some(path) = completed_read_path(part) {
                     reply.usage.opened_files.insert(PathBuf::from(path));
                 }
             }
@@ -1566,7 +1578,7 @@ mod tests {
     use crate::TEST_ENV_LOCK as ENV_LOCK;
 
     #[test]
-    fn progress_accumulates_only_reported_step_tokens() {
+    fn progress_accumulates_reported_step_tokens_and_successful_reads() {
         let mut progress = EngineProgress::default();
         for event in [
             serde_json::json!({"type":"step_start","part":{"tokens":{"input":900}}}),
@@ -1577,10 +1589,13 @@ mod tests {
                 "input":20,"cache":{"read":15,"write":0}
             }}}),
             serde_json::json!({"type":"step_finish","tokens":{"cache":{"read":5}}}),
+            serde_json::json!({"type":"tool_use","part":{"tool":"read","state":{"status":"completed","input":{"filePath":"src/lib.rs"}}}}),
+            serde_json::json!({"type":"tool_use","part":{"tool":"read","state":{"status":"error","input":{"path":"missing.rs"}}}}),
         ] {
             progress.observe(&event);
         }
         assert_eq!(progress.steps, 3);
+        assert_eq!(progress.reads, 1);
         assert_eq!(progress.input, Some(30));
         assert_eq!(progress.cache_read, Some(20));
         assert_eq!(progress.cache_write, Some(8));
