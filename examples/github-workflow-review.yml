@@ -48,19 +48,36 @@ jobs:
             --entrypoint pr_agent "$PR_AGENT_IMAGE" doctor
 
       - name: Review pull request
+        id: review
+        shell: bash
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GITHUB__USER_TOKEN: ${{ github.token }}
+          PR_AGENT_LOG_OPENCODE_STREAM: "true"
         run: |
+          log="$RUNNER_TEMP/pr-agent-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.log"
+          command_marker="$(cat /proc/sys/kernel/random/uuid)"
+          echo "::stop-commands::$command_marker"
+          trap 'echo "::$command_marker::"' EXIT
           docker run --rm --network host \
             -v /etc/ssl/certs:/etc/ssl/certs:ro \
             -e PR_URL -e GITHUB_ACTIONS -e GITHUB_EVENT_NAME -e GITHUB__USER_TOKEN \
+            -e PR_AGENT_LOG_OPENCODE_STREAM \
             -e PR_AGENT_LLM_BASE_URL -e PR_AGENT_LLM_API_KEY -e PR_AGENT_MODEL \
             -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
             -e HTTP_PROXY -e HTTPS_PROXY -e NO_PROXY -e ALL_PROXY \
             -e http_proxy -e https_proxy -e no_proxy -e all_proxy \
-            "$PR_AGENT_IMAGE" 2>&1 | tee "$RUNNER_TEMP/pr-agent.log"
-          if grep -Eq 'Failed to (review|process)' "$RUNNER_TEMP/pr-agent.log"; then
+            "$PR_AGENT_IMAGE" 2>&1 | tee "$log"
+          echo "::$command_marker::"
+          trap - EXIT
+          if awk '/^\[opencode (stdout|stderr)\]/ { next } /Failed to (review|process)/ { failed = 1 } END { exit !failed }' "$log"; then
             echo '::error::open-pr-agent could not complete the review; see the log above.'
             exit 1
           fi
+
+      - name: Upload failed review log
+        if: ${{ failure() && steps.review.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-agent-review-log
+          path: ${{ runner.temp }}/pr-agent-${{ github.run_id }}-${{ github.run_attempt }}.log

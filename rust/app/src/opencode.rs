@@ -1161,12 +1161,21 @@ impl EngineProgress {
 
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
 
+fn log_engine_line(stream: &str, bytes: &[u8]) {
+    use std::io::Write;
+
+    let line = String::from_utf8_lossy(bytes);
+    let line = line.trim_end_matches(['\r', '\n']).replace('\r', "\\r");
+    // Prefix untrusted output so GitHub Actions treats it as log text.
+    let _ = writeln!(std::io::stderr().lock(), "[opencode {stream}] {line}");
+}
+
 /// Drain both streams while OpenCode runs so a full pipe cannot stall it.
 fn run_with_timeout(
     mut command: Command,
     timeout: Duration,
 ) -> Result<Option<std::process::Output>, String> {
-    use std::io::{BufRead, BufReader, Read};
+    use std::io::{BufRead, BufReader};
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
@@ -1179,12 +1188,17 @@ fn run_with_timeout(
     let mut next_report = PROGRESS_INTERVAL;
     let progress = Arc::new(Mutex::new(EngineProgress::default()));
     let report = Arc::clone(&progress);
+    let log_stream = std::env::var("PR_AGENT_LOG_OPENCODE_STREAM")
+        .is_ok_and(|value| value.trim().eq_ignore_ascii_case("true"));
     let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
-    let mut stderr = child.stderr.take().expect("piped stderr");
+    let mut stderr = BufReader::new(child.stderr.take().expect("piped stderr"));
     let stdout_reader = std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
         let mut offset = 0;
         while stdout.read_until(b'\n', &mut bytes)? != 0 {
+            if log_stream {
+                log_engine_line("stdout", &bytes[offset..]);
+            }
             if let Ok(event) = serde_json::from_slice::<Value>(&bytes[offset..]) {
                 report.lock().expect("progress lock").observe(&event);
             }
@@ -1194,7 +1208,13 @@ fn run_with_timeout(
     });
     let stderr_reader = std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        stderr.read_to_end(&mut bytes)?;
+        let mut offset = 0;
+        while stderr.read_until(b'\n', &mut bytes)? != 0 {
+            if log_stream {
+                log_engine_line("stderr", &bytes[offset..]);
+            }
+            offset = bytes.len();
+        }
         Ok(bytes)
     });
 

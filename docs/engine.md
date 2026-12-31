@@ -225,6 +225,16 @@ configured. A template lives at `.open-pr-agent-example.jsonc`.
 (`OPENCODE__BINARY` or PATH) and a one-shot completion answers. Exit code 0
 only when both pass.
 
+## OpenCode stream logging
+
+Set `PR_AGENT_LOG_OPENCODE_STREAM=true` to relay OpenCode stdout (JSON events)
+and stderr to the application log as they arrive. The GitHub Actions review
+example enables this and uploads `pr-agent-review-log` if the review step fails.
+The stream can contain repository contents, tool inputs and outputs, and
+provider diagnostics. GitHub's log masking does not redact the file uploaded
+as an artifact. Turn off stream logging in workflows where that content should
+not be retained.
+
 ### Review result submission
 
 By default, `/review` uses a local stdio MCP server embedded in both application
