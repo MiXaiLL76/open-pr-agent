@@ -93,6 +93,13 @@ See [Engine](https://mixaill76.github.io/open-pr-agent/engine/). Keys: `binary`,
 | `PR_AGENT_LLM_BASE_URL` | OpenAI-compatible endpoint for the review model |
 | `PR_AGENT_LLM_API_KEY` | its API key |
 | `PR_AGENT_MODEL` | Model ID from the endpoint (e.g. `gpt-oss`) |
+| `PR_AGENT_MODEL_PARAMS` | Optional JSON request-body fields for the injected model, such as `{"temperature":0.2}` |
+
+OpenCode passes these fields to the configured endpoint on every request for
+the injected model. Set only parameters supported by that endpoint, such as
+`top_p`, `frequency_penalty`, or `reasoning_effort`. An unset or blank value
+uses the provider's defaults. When using an explicit `OPENCODE_CONFIG`, set
+these fields in the model's `body` instead.
 
 Set all three to inject the provider into the generated OpenCode config.
 The wrapper loads `.open-pr-agent/opencode.jsonc` from its working directory

@@ -8,6 +8,9 @@ you cannot read, say so instead of guessing.
 
 When you review:
 
+- Reuse evidence from earlier reads and searches. Repeat a tool call only
+  when it can answer a specific unresolved question. Go directly to the
+  requested submission once the findings are verified.
 - Report defects the pull request introduces: wrong behavior, crashes, data
   loss, security problems, broken contracts with callers, missing error
   handling on paths the change adds, and tests that no longer test what they

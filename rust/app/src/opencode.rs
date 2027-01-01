@@ -490,8 +490,8 @@ impl OpenCodeHandler {
         let prompt = compose_prompt(prompt, file_map, self.settings.file_map_in_prompt);
         let timeout = Duration::from_secs(self.settings.timeout_seconds);
         let started = Instant::now();
-        let review_destination =
-            Some((destination.as_path(), std::time::SystemTime::now(), timeout));
+        let review_started = std::time::SystemTime::now();
+        let review_destination = Some((destination.as_path(), review_started, timeout, false));
         let mut result =
             self.run_session(worktree, session_id, &prompt, timeout, review_destination);
         let needs_submission = match &result {
@@ -516,16 +516,16 @@ impl OpenCodeHandler {
             result = self.run_session(
                 worktree,
                 session_id,
-                "Submit the complete review now by calling pr_result_save_result with the findings already collected.",
+                "Finalize the review from the evidence already collected in this session. Call pr_result_save_result now with the complete review object. Include only verified findings, or an empty key_issues_to_review list if there are none. After the tool confirms success, stop.",
                 remaining,
-                review_destination,
+                Some((destination.as_path(), review_started, timeout, true)),
             ).map(|mut reply| { reply.usage.merge(prior_usage); reply });
         }
         let mut reply = result?;
         reply.text = std::fs::read_to_string(&destination).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 OpenCodeError::runtime(
-                    "OpenCode finished without an accepted pr_result_save_result call. Check that the configured model supports tool calls.",
+                    "OpenCode finished without saving the review via pr_result_save_result. Check the review MCP diagnostics and whether the model can submit the review tool schema.",
                 )
             } else {
                 OpenCodeError::runtime(format!("could not read the saved review: {error}"))
@@ -540,15 +540,28 @@ impl OpenCodeHandler {
         session_id: &str,
         prompt: &str,
         timeout: Duration,
-        review_destination: Option<(&Path, std::time::SystemTime, Duration)>,
+        review_destination: Option<(&Path, std::time::SystemTime, Duration, bool)>,
     ) -> Result<AgentReply, OpenCodeError> {
         let (mut command, _engine_config, _config_home) =
             configured_opencode_command(&self.settings.binary)?;
-        if let Some((destination, started, budget)) = review_destination {
-            let config = crate::review_mcp::engine_config(destination, worktree, started, budget)
-                .map_err(|error| {
-                OpenCodeError::runtime(format!("cannot configure the review MCP server: {error}"))
-            })?;
+        if let Some((destination, started, budget, finalize)) = review_destination {
+            let mut config =
+                crate::review_mcp::engine_config(destination, worktree, started, budget).map_err(
+                    |error| {
+                        OpenCodeError::runtime(format!(
+                            "cannot configure the review MCP server: {error}"
+                        ))
+                    },
+                )?;
+            if finalize {
+                config["agents"][&self.settings.agent] = serde_json::json!({
+                    "system": "Finalize the review from the evidence in the current session. Submit it using pr_result_save_result.",
+                    "permissions": [
+                        {"action": "*", "resource": "*", "effect": "deny"},
+                        {"action": "pr_result_save_result", "resource": "*", "effect": "allow"},
+                    ],
+                });
+            }
             command.env("OPENCODE_CONFIG_CONTENT", config.to_string());
         }
         command
@@ -571,7 +584,7 @@ impl OpenCodeHandler {
 
         let started = Instant::now();
         let output = run_with_timeout(command, timeout);
-        if let Some((destination, _, _)) = review_destination {
+        if let Some((destination, _, _, _)) = review_destination {
             crate::review_mcp::relay_diagnostics(destination, session_id);
         }
         match output.map_err(|e| OpenCodeError::runtime(format!("failed to run opencode: {e}")))? {
@@ -896,6 +909,15 @@ fn resolve_engine_env() -> Result<EngineConfig, OpenCodeError> {
                 },
             },
         });
+        if let Ok(params) = std::env::var("PR_AGENT_MODEL_PARAMS")
+            && !params.trim().is_empty()
+        {
+            let body = serde_json::from_str::<serde_json::Map<String, Value>>(&params)
+                .map_err(|_| OpenCodeError::runtime(
+                    "PR_AGENT_MODEL_PARAMS must be a JSON object, for example {\"temperature\":0.2}",
+                ))?;
+            config["providers"][provider_id]["models"][model]["body"] = Value::Object(body);
+        }
         config["model"] = Value::String(format!("{provider_id}/{model}"));
     }
 
@@ -1892,6 +1914,10 @@ esac
             std::env::set_var("PR_AGENT_LLM_BASE_URL", "http://llm.example");
             std::env::set_var("PR_AGENT_LLM_API_KEY", "sk-test");
             std::env::set_var("PR_AGENT_MODEL", "pr-agent-llm/my-model");
+            std::env::set_var(
+                "PR_AGENT_MODEL_PARAMS",
+                r#"{"temperature":0.2,"top_p":0.9}"#,
+            );
         }
 
         let cwd = std::env::current_dir().unwrap();
@@ -1942,12 +1968,17 @@ esac
             value.get("model").and_then(Value::as_str),
             Some("pr-agent-llm/my-model")
         );
+        assert_eq!(
+            value.pointer("/providers/pr-agent-llm/models/my-model/body"),
+            Some(&serde_json::json!({"temperature": 0.2, "top_p": 0.9}))
+        );
 
         // SAFETY: same lock, cleanup.
         unsafe {
             std::env::remove_var("PR_AGENT_LLM_BASE_URL");
             std::env::remove_var("PR_AGENT_LLM_API_KEY");
             std::env::remove_var("PR_AGENT_MODEL");
+            std::env::remove_var("PR_AGENT_MODEL_PARAMS");
         }
     }
 
